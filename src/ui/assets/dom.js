@@ -85,7 +85,7 @@ export function revisionBadge(revision) {
 export function tagList(tags = []) {
   if (!Array.isArray(tags) || !tags.length) return null;
   return el("ul", { className: "tag-list", "aria-label": "Tags" },
-    tags.map((tag) => el("li", { className: "tag", text: tag })),
+    tags.map((tag) => el("li", { className: `tag color-${colorIndex(tag)}`, text: tag })),
   );
 }
 
@@ -236,15 +236,58 @@ export function dot(color, className = "dot") {
   return tint(el("span", { className, "aria-hidden": "true" }), color);
 }
 
+// Locally drawn identities. No remote avatars or names leave the project.
 export function avatar(user, size = "md") {
+  const name = user?.name || user?.id || "Unassigned";
   const kind = user?.kind || "none";
-  const label = user ? (user.name || user.id) : "Unassigned";
-  return el("span", {
-    className: `avatar avatar-${size} ${kind === "agent" ? "is-agent" : ""} ${user ? "" : "is-empty"}`.trim(),
-    title: user ? `${label} · ${kind}` : label,
+  const node = el("span", {
+    className: `avatar avatar-${size}${user ? "" : " is-empty"}`,
+    title: user ? `${name} · ${kind}` : name,
     "aria-hidden": "true",
-    text: user ? initialsOf(label) : "—",
   });
+  const seed = colorIndex(user?.id || name);
+  const art = svg("svg", { viewBox: "0 0 32 32", fill: "none", "aria-hidden": "true" });
+  if (!user) {
+    art.append(svg("path", { d: "M5 29a11 11 0 0 1 22 0 M22 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0", stroke: "currentColor", "stroke-width": 2 }));
+  } else if (kind === "agent") {
+    art.append(
+      svg("path", { d: "M16 5v4M3 15v5m26-5v5", stroke: "currentColor", "stroke-width": 2.5, "stroke-linecap": "round" }),
+      svg("rect", { x: 6, y: 9, width: 20, height: 16, rx: 5, fill: "currentColor" }),
+      svg("path", { d: "M12 15v4m8-4v4", stroke: "#0a142a", "stroke-width": 3, "stroke-linecap": "round" }),
+    );
+  } else if (kind === "human") {
+    const hair = [
+      "M7 16Q4 4 14 4q13-2 11 13l-4-6q-4 3-10 2l-3 5Z",
+      "M6 22Q2 3 16 3q11 0 10 18l-3 2-1-8-4-5q-5 5-9 5v9Z",
+      "M7 17Q2 13 6 9Q5 4 11 5q2-4 6-2 5-2 6 2 6 1 3 7l-2 5-3-5q-6 2-11 0Z",
+    ];
+    art.append(
+      svg("path", { d: "M3 33q1-10 13-10t13 10", fill: "currentColor" }),
+      svg("path", { d: "M13 21v4q3 4 6 0v-4", fill: "#f6a47d" }),
+      svg("rect", { x: 8, y: 7, width: 16, height: 16.5, rx: 8, fill: "#ffcb99" }),
+      svg("path", { d: hair[seed % hair.length], fill: "#231638" }),
+      svg("path", { d: "M13 15v1m6-1v1", stroke: "#251e34", "stroke-width": 1.65, "stroke-linecap": "round" }),
+      svg("path", { d: "M14 19q2 2 4 0", stroke: "#a6523a", "stroke-linecap": "round" }),
+    );
+  } else {
+    node.textContent = initialsOf(name);
+    return node;
+  }
+  node.classList.add(`color-${seed}`);
+  node.append(art);
+  return node;
+}
+
+export function colorIndex(value) {
+  let index = 0;
+  for (const char of value) index = (31 * index + char.codePointAt(0)) >>> 0;
+  return index % 6;
+}
+
+export function svg(tag, attributes = {}) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, String(value));
+  return node;
 }
 
 function initialsOf(name) {

@@ -1,8 +1,8 @@
 import {
-  avatar, conflictBanner, copyText, draftText, el, inlineError, removeInlineError, revisionBadge,
+  conflictBanner, copyText, draftText, el, inlineError, removeInlineError, revisionBadge,
   setPending, timeElement, tint,
 } from "../dom.js";
-import { acceptanceLabel, stateColor, stateLabel, userFrom } from "../model.js";
+import { stateColor, stateLabel } from "../model.js";
 import { taskHref } from "../router.js";
 
 export function statusBadge(snapshot, state) {
@@ -11,24 +11,6 @@ export function statusBadge(snapshot, state) {
 
 export function typePill(task) {
   return task.type ? el("span", { className: "pill type-pill", text: task.type.replaceAll("_", " ") }) : null;
-}
-
-export function taskCard(ctx, record) {
-  const { task, status = {} } = record;
-  const unresolved = status.unresolved_dependencies || [];
-  const user = userFrom(ctx.snapshot, task.assignee);
-  const criteria = task.acceptance_criteria || [];
-  return el("a", { className: "task-card", href: taskHref(ctx.prefix, task.id) },
-    el("span", { className: "task-card-title", text: task.header }),
-    el("span", { className: "task-card-footer" },
-      el("span", { className: "identifier", text: task.id }),
-      typePill(task),
-      status.dependency_blocked ? el("span", { className: "blocked-pill", text: `blocked by ${unresolved.length || "?"}` }) : null,
-      el("span", { className: "spacer" }),
-      criteria.length ? el("span", { className: "task-card-ac", text: acceptanceLabel(task) }) : null,
-      user ? avatar(user, "sm") : null,
-    ),
-  );
 }
 
 export function mutationUnavailable(ctx) {

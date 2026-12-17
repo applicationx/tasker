@@ -1,27 +1,21 @@
 import { el, emptyState, pageHeader, plural, sectionHeading, tint } from "../dom.js";
 import { stateColor, taskRecord, taskRecords } from "../model.js";
 import { taskHref } from "../router.js";
+import { dependencies, drawLink, linkLayer } from "./links.js";
 
 const NODE_WIDTH = 186;
 const NODE_HEIGHT = 66;
 const GAP_X = 58;
 const GAP_Y = 30;
 const PAD = 30;
-const SVG = "http://www.w3.org/2000/svg";
 
 export function renderDependencies(ctx) {
   const records = taskRecords(ctx.snapshot);
-  const edges = records.flatMap(({ task, status }) => (task.dependencies || []).map((dependency) => ({
-    task,
-    dependency,
-    blocked: Array.isArray(status?.unresolved_dependencies)
-      ? status.unresolved_dependencies.includes(dependency)
-      : Boolean(status?.dependency_blocked),
-  })));
+  const edges = dependencies(records);
   const root = el("div", {}, pageHeader(
     null,
     "Dependencies",
-    "Prerequisites flow left to right. Dashed edges are unresolved. Blocking dependencies are distinct from non-blocking relations.",
+    "Arrows point from each prerequisite to the task that needs it.",
   ));
   if (!edges.length) {
     root.append(emptyState("No task dependencies", "Dependencies added through the Tasker CLI will appear here."));
@@ -90,7 +84,7 @@ function graph(ctx, edges) {
   const width = PAD * 2 + columns.length * NODE_WIDTH + (columns.length - 1) * GAP_X;
   const height = PAD * 2 + Math.max(...columns.map((column) => column.length)) * (NODE_HEIGHT + GAP_Y) - GAP_Y;
 
-  const svg = document.createElementNS(SVG, "svg");
+  const svg = linkLayer();
   svg.setAttribute("width", String(width));
   svg.setAttribute("height", String(height));
   svg.setAttribute("aria-hidden", "true");
@@ -102,13 +96,9 @@ function graph(ctx, edges) {
     const x2 = to.x;
     const y2 = to.y + NODE_HEIGHT / 2;
     const bend = Math.max(24, (x2 - x1) / 2);
-    const path = document.createElementNS(SVG, "path");
-    path.setAttribute("d", `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`);
-    path.setAttribute("fill", "none");
-    path.setAttribute("stroke", edge.blocked ? "oklch(0.55 0.09 22)" : "oklch(0.45 0.008 80)");
-    path.setAttribute("stroke-width", "1.5");
-    if (edge.blocked) path.setAttribute("stroke-dasharray", "5 5");
-    svg.append(path);
+    const link = drawLink(edge);
+    link.update(`M${x1} ${y1} C${x1+bend} ${y1} ${x2-bend} ${y2} ${x2} ${y2}`, x1, y1);
+    svg.append(link.group);
   }
 
   const canvas = el("div", { className: "graph-canvas" }, svg);

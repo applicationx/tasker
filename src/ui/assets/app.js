@@ -2,7 +2,7 @@ import { TaskerApi } from "./api.js";
 import { avatar, clear, el, errorView, loadingView } from "./dom.js";
 import { projectName, projectsFrom, taskRecords, userFrom, usersFrom, workflowFrom } from "./model.js";
 import { HashRouter, projectHref, taskHref } from "./router.js";
-import { renderBoard } from "./views/board.js";
+import { preserveBoard, renderBoard } from "./views/board.js";
 import { renderChangesets } from "./views/changesets.js";
 import { renderBrief } from "./views/brief.js";
 import { renderDependencies } from "./views/dependencies.js";
@@ -52,7 +52,6 @@ class TaskerApp {
     this.projectSwitcher = document.querySelector("[data-project-switcher]");
     this.actorSwitcher = document.querySelector("[data-actor-switcher]");
     this.projectNav = document.querySelector("[data-project-nav]");
-    this.brandProject = document.querySelector("[data-brand-project]");
     this.workingNow = document.querySelector("[data-working-now]");
     this.workingList = document.querySelector("[data-working-list]");
     this.staleNotice = document.querySelector("[data-stale-notice]");
@@ -129,6 +128,7 @@ class TaskerApp {
     this.controller = new AbortController();
     const signal = this.controller.signal;
     const pathChanged = route.path !== this.lastPath;
+    const restoreBoard = !pathChanged && route.name === "board" ? preserveBoard(this.main) : null;
     if (pathChanged) this.setDirty(false);
     this.route = route;
     this.hideStale();
@@ -149,6 +149,7 @@ class TaskerApp {
       const node = renderer ? await renderer(this.context(signal)) : this.notFound();
       if (epoch !== this.renderEpoch) return;
       clear(this.view, node);
+      restoreBoard?.();
       this.main.setAttribute("aria-busy", "false");
       this.lastRefresh = Date.now();
       this.lastPath = route.path;
@@ -256,7 +257,7 @@ class TaskerApp {
     this.actorSwitcher.disabled = !users.length;
     this.actorByProject.set(prefix, selected);
     this.projectNav.hidden = false;
-    this.brandProject.textContent = `${prefix} · ${projectName(snapshot, prefix)}`;
+    this.projectSwitcher.title = `${prefix} · ${projectName(snapshot, prefix)}`;
     const records = taskRecords(snapshot);
     for (const count of document.querySelectorAll("[data-nav-count]")) count.textContent = String(records.length);
     this.updateWorkingNow(prefix, snapshot, records);
@@ -283,7 +284,7 @@ class TaskerApp {
     if (!prefix) {
       this.projectNav.hidden = true;
       this.workingNow.hidden = true;
-      this.brandProject.textContent = "Local workspace";
+      this.projectSwitcher.title = "Switch project";
       this.actorSwitcher.disabled = true;
       clear(this.actorSwitcher, el("option", { value: "", text: "No project user" }));
       this.projectSwitcher.value = "";

@@ -401,6 +401,12 @@ Run `tasker --help` for an agent-oriented command map and `tasker <command> --he
 
 ## Optional local Web UI
 
+![Tasker board with a payment workflow and dependency arrows](docs/assets/tasker-board.png)
+
+The **Board** maps colors to your configured workflow. A solid violet arrow points from a blocking task to the task waiting for it. A dashed teal arrow marks a satisfied dependency. Hover or focus a card to trace its connections. Select an ID under **Blocks** or **Blocked by** to jump to the other card, including on mobile. **Dependencies** toggles the lines. **Show empty columns** reveals unused optional states. Open a card to change its state or check its acceptance criteria.
+
+Avatars are drawn locally from project user IDs. The board updates from the same files as the CLI. Use **Changesets** to review earlier plans, stories, facts and decisions.
+
 The Web UI is opt-in and scoped to the canonical projects root, so it can provide a project picker without changing project files or adding an index:
 
 ```sh

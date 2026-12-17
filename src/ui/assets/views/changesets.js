@@ -119,9 +119,9 @@ function planDetails(ctx, plan, decisions) {
     const progress = task.context?.findLast(entry => entry.kind === "progress");
     const [proof, evidence] = (progress?.message || "").split(/\r?\nGit-Base: /);
     const commits = [...(evidence || "").matchAll(/^Git-Commit: ([a-f0-9]{40}(?:[a-f0-9]{24})?)$/gm)].map(m => m[1].slice(0, 12));
-    const symbol = done ? "✓" : active ? "●" : blocked.length ? "◇" : "○";
+    const symbol = !done && !active && blocked.length ? "−" : "";
     return el("li", {},
-      el("a", { className: `cs-step${done ? " is-done" : active ? " is-active" : ""}`, href: taskHref(ctx.prefix, task.id) },
+      el("a", { className: `cs-step${done ? " is-done" : active ? " is-active" : blocked.length ? " is-blocked" : ""}`, href: taskHref(ctx.prefix, task.id) },
         el("span", { className: "cs-symbol", "aria-hidden": "true", text: symbol }),
         el("span", { className: "cs-copy" },
           el("span", { className: "cs-head" }, el("span", { className: "cs-id", text: task.id }), task.header),

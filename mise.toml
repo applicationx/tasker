@@ -18,6 +18,10 @@ description = "Run all validation"
 depends = ["fmt", "clippy", "test"]
 run = "cargo check --all-targets --all-features"
 
+[tasks.test-ui]
+description = "Check board dependencies and custom workflows (Node 24+)"
+run = "node --test tests/board.mjs"
+
 [tasks.test-pi]
 description = "Test the Pi integration against an isolated Tasker CLI (Node 24+)"
 run = ["cargo build --locked", "node --test pi-tasker/tests/workflow.test.mjs"]

@@ -135,7 +135,7 @@ function acceptancePanel(ctx, task, status) {
           completed: !criterion.completed, if_revision: task.revision,
         }, { criterion_id: criterion.id, completed: !criterion.completed }, criterion.completed ? "Criterion reopened." : "Criterion completed."),
       },
-      el("span", { className: "check-box", "aria-hidden": "true", text: criterion.completed ? "✓" : "" }),
+      el("span", { className: "check-box", "aria-hidden": "true" }),
       el("span", { className: "criterion-copy" },
         el("span", { className: "criterion-text", text: criterion.text }),
         el("span", { className: "criterion-meta", text: criterion.completed

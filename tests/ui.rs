@@ -507,6 +507,7 @@ fn ui_http_security_snapshots_manual_edits_and_offline_assets() {
         "/assets/views/history.js",
         "/assets/views/changesets.js",
         "/assets/views/knowledge.js",
+        "/assets/views/links.js",
         "/assets/views/overview.js",
         "/assets/views/projects.js",
         "/assets/views/shared.js",

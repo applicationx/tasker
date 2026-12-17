@@ -3,7 +3,16 @@ pub struct Asset {
     pub content_type: &'static str,
 }
 
-const FAVICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#e0a95a"/><path d="M14 16h36v9H37v25H27V25H14z" fill="#211f1b"/></svg>"##;
+const FAVICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="t" x1="22%" y1="0%" x2="67%" y2="100%">
+      <stop stop-color="#00edff"/><stop offset=".23" stop-color="#268dff"/>
+      <stop offset=".41" stop-color="#7c42ff"/><stop offset=".57" stop-color="#dc32f3"/>
+      <stop offset=".72" stop-color="#ff467b"/><stop offset=".89" stop-color="#ff9313"/><stop offset="1" stop-color="#ffdf25"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#t)" d="M12 3h52l-9 14H43l-9 26h8L28 61H9l15-39 16-5H4z"/>
+</svg>"##;
 
 pub fn get(path: &str) -> Option<Asset> {
     let (bytes, content_type) = match path {
@@ -58,6 +67,10 @@ pub fn get(path: &str) -> Option<Asset> {
         ),
         "/assets/views/knowledge.js" => (
             include_bytes!("assets/views/knowledge.js").as_slice(),
+            "text/javascript; charset=utf-8",
+        ),
+        "/assets/views/links.js" => (
+            include_bytes!("assets/views/links.js").as_slice(),
             "text/javascript; charset=utf-8",
         ),
         "/assets/views/overview.js" => (

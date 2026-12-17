@@ -39,7 +39,7 @@ export function stateEntries(snapshot) {
   return [...nonTerminal, ...rest, ...terminal].map((key) => [key, states[key]]);
 }
 
-const STATE_PALETTE = ["var(--cool)", "var(--bad)", "var(--violet)", "var(--olive)"];
+const STATE_PALETTE = ["var(--cool)", "var(--bad)", "var(--olive)", "var(--accent)"];
 
 // Colours derive from configured semantics only: initial, claim, terminal and dependency_satisfied.
 export function stateColor(snapshot, state) {
@@ -47,7 +47,7 @@ export function stateColor(snapshot, state) {
   const config = workflow.states?.[state];
   if (!config) return "var(--faint)";
   if (config.terminal) return config.dependency_satisfied ? "var(--ok)" : "var(--dim-state)";
-  if (state === workflow.claim_state) return "var(--accent)";
+  if (state === workflow.claim_state) return "var(--violet)";
   if (state === workflow.initial_state) return "var(--neutral-state)";
   const others = stateEntries(snapshot)
     .filter(([key, item]) => !item.terminal && key !== workflow.claim_state && key !== workflow.initial_state)
