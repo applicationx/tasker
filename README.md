@@ -7,6 +7,44 @@
 
 Tasker is a small, local-first task manager for coding agents and humans. Normal CLI commands are synchronous, offline, and require no daemon, server, database, account, network request, or prerequisite process. Every project is a self-contained directory whose readable YAML/JSON files work naturally with Git and manual editing. An optional, explicitly launched local Web UI runs as one transient numeric-loopback child and never becomes required by CLI workflows.
 
+## Install with Pi
+
+Give [Pi](https://pi.dev/) this prompt on a new computer. The public installation compiles Tasker from source with the committed Cargo lockfile. Anyone with access to this repository can use it without an AppX account.
+
+```text
+Install Tasker for Pi from https://github.com/applicationx/tasker.
+Read the README and skills/pi/tasker/SKILL.md. Use the public source
+instructions for this release. Install the CLI, web UI, Pi extension and
+both skills. Register the optional MCP server in deferred mode. Verify
+the installation and tell me how to reload Pi. Keep my existing boards,
+model choices, credentials and any customized files.
+```
+
+With Pi 1.10+, Git, mise, Node 24, Rust stable and a native linker installed, the corresponding commands are
+
+```sh
+git clone --depth 1 --branch v0.1.1 https://github.com/applicationx/tasker.git
+mise exec -- node tasker/skills/pi/tasker/scripts/setup.mjs --source --mcp
+mise exec -- node tasker/skills/pi/tasker/scripts/setup.mjs --check --mcp
+```
+
+Run these commands from the parent directory. If already in a trusted clone, drop the `tasker/` prefix. Without mise, run `cargo install --locked --path .` from the clone, then `tasker pi install` and `tasker pi install --check`. Put Cargo's bin directory on PATH. The CLI includes the offline web UI and MCP executable. The native extension works without MCP. Omit `--mcp` to skip registering the server.
+
+In Pi, run `/reload` in a trusted project, then `/tasker help`. Start with `/tasker plan <goal>` or `/tasker breakdown <goal>`, then `/tasker run`. Use `/tasker web` to open the [local board](#optional-local-web-ui).
+
+### Choose the planner, coder and thinking level
+
+Tasker starts with your current Pi model and thinking level. No subscription or external planner is required. Run `/tasker model` to inspect the effective settings. Pick IDs from `pi --list-models` on **this computer**. These are examples for installations that have those providers.
+
+```text
+/tasker model both openai-codex/gpt-6.3-astra high
+/tasker model code strata/qwen4-35b-a3b-ud-iq4_xs high
+```
+
+`both` covers `plan` and `breakdown`. Set either separately if wanted. Skip the second line to keep coding with Pi's selection. To adjust just the effort for coding, use `/tasker model code current medium`. To return to Pi defaults use `/tasker model code reset` for coding or `/tasker model reset` for all roles. Use only levels your model supports.
+
+An external model can receive your request, project instructions, code and tool output. Provider charges or subscription limits apply. For Codex, use `/login openai-codex` in Pi. [Read about routing, privacy and per-command overrides](#model-routing-and-privacy).
+
 ## Install
 
 ### mise (recommended)
@@ -224,23 +262,16 @@ With `--repo` the skill goes under the Git top level (`.claude/skills`, `.agents
 
 The binary embeds a native [Pi extension](https://docs.pi.dev/latest/extensions), a small [setup skill](skills/pi/tasker/SKILL.md) and a [version-aware research skill](skills/pi/programmer-researcher/SKILL.md). The extension uses the local CLI. The web UI and MCP server are optional. A trusted Pi project and Pi 1.10 or later are required. No separate npm installation or background process is needed.
 
-```sh
-# With the private appx registry and its OS credential provider configured
-mise exec rust@stable -- cargo install --locked --registry appx --version =0.1.1 tasker
-tasker pi install
-tasker pi install --check
-```
+Follow [Install with Pi](#install-with-pi) to build the public release. The installer targets `~/.pi/agent`, honors `PI_CODING_AGENT_DIR` and accepts an absolute `PI_TASKER_BIN` for an existing executable. The Rust command `tasker pi install` also supports `--agent-dir`. Existing custom files are kept. Review differences and back up your changes before opting in to `tasker pi install --force`. Use `--extension-only` to keep a customized skill.
 
-Run `/reload` in Pi and type `/tasker help`. The installer targets `~/.pi/agent`, honors `PI_CODING_AGENT_DIR` and accepts `--agent-dir`. Use `--extension-only` to keep a custom skill. It checks all files first, preserves identical files and rejects different ones unless you explicitly pass `--force`. `PI_TASKER_BIN` can point to an absolute executable. Otherwise the extension prefers the Cargo installation, then PATH.
-
-On a new Mac, copy the folder `skills/pi/tasker` to `~/.pi/agent/skills/tasker`, including `scripts/setup.mjs`. The skill contains the private Nexus registry URL, version, macOS Keychain instructions and a fallback for a single-file skill. From a trusted directory with mise, Node, a Rust toolchain, a linker and read access to the private registry, run
+If you already copied `skills/pi/tasker` including `scripts/setup.mjs` to a new computer, run the following from the skill folder. A missing CLI is compiled from the pinned GitHub tag. On macOS check `xcode-select -p` for a native linker. For an enrolled AppX host, explicitly add `--nexus` to use the private [Nexus registry](#install-from-appx-nexus) instead.
 
 ```sh
-mise exec -- node ~/.pi/agent/skills/tasker/scripts/setup.mjs
-mise exec -- node ~/.pi/agent/skills/tasker/scripts/setup.mjs --check
+mise exec -- node scripts/setup.mjs
+mise exec -- node scripts/setup.mjs --check
 ```
 
-Use `--mcp` only if you also want the full CLI over stdio through [Pi MCP](https://docs.pi.dev/latest/mcp). The installer requests deferred exposure and checks that the server lists tools. It leaves differing entries alone. No publishing token or Git checkout is needed. Setup does not copy boards, sessions, secrets or credentials from another host.
+Add `--mcp` for deferred stdio tools through [Pi MCP](https://docs.pi.dev/latest/mcp). The installer tests the server and preserves differing entries. Setup leaves boards, sessions, credentials and model choices on their original host.
 
 ### Planning and working
 
@@ -267,7 +298,7 @@ For significant implementation requests in English or Swedish, Pi can plan a del
 | `/tasker model` | Inspect the planner for each command and the selected coding model. |
 | `/tasker off`, `/tasker on` | Pause or resume tracking in this session. Set `PI_TASKER=0` before launching Pi to disable the extension entirely. |
 
-#### Optional model for planning
+#### Model routing and privacy
 
 A new installation uses the model selected in Pi for every request. To delegate only explicit planning to another model, use a physical provider/model ID from `pi --list-models`. For a ChatGPT subscription, sign in with `/login openai-codex` first. Check model availability on your own account. [Pi subscriptions](https://docs.pi.dev/latest/subscriptions) explains providers. Model use counts against the relevant plan.
 
@@ -276,12 +307,16 @@ A new installation uses the model selected in Pi for every request. To delegate 
 /tasker model
 /tasker model breakdown reset
 /tasker model plan openai-codex/gpt-6.3-astra high
+/tasker model code current medium
+/tasker model code reset
 /tasker model reset
 ```
 
-Use `both`, `plan` or `breakdown`. The optional final parameter is the thinking level and defaults to `high`. Tasker stores these names in `tasker-models.json` in the Pi agent directory, outside the project. Changing or resetting a setting does not rewrite Pi defaults. Check `/tasker model` before planning in another project. Use `/tasker plan --current <goal>` or `/tasker breakdown --current <goal>` to stay on the selected Pi model for one request or discussion.
+Use `plan`, `breakdown`, `both` (the two planning commands) or `code`. An explicit override defaults to `high` when no level is given. `current` picks the model selected when the command starts. Accepted levels depend on Pi's model metadata. Possible values are `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. Tasker stores these names in `tasker-models.json` in your Pi agent directory, outside the project. Changing or resetting a setting leaves Pi defaults intact. Check `/tasker model` before working in another project.
 
-Explicit `plan` messages and replies during the active discussion use the same planner. `breakdown` delegates a single planning run. Pi's [virtual model routing](https://docs.pi.dev/latest/virtual-models) keeps tool follow-ups on the planner, routes direct work such as compaction to the original model and restores the previous model and thinking level when the run settles, including after an error or cancellation. Approval, history, summaries and the selection tree run locally. `run`, `start`, `implement`, `stories` and automatic tracking use the model selected in Pi. Tasker does not fall back from Codex OAuth to an API key on a different provider. Use `--current` if the planner is unavailable.
+Explicit `plan` messages and replies during the active discussion use the same planner. `breakdown` delegates a single planning run. Pi's [virtual model routing](https://docs.pi.dev/latest/virtual-models) keeps tool follow-ups on the planner, routes direct work such as compaction to the original model and restores the previous model and thinking level when the run settles, including after an error or cancellation. Approval, history, summaries and the selection tree run locally. The coding override applies only to explicit `/tasker run`, `/tasker start`, `/tasker implement` and choosing a story to start. Ordinary messages, automatic tracking and creating backlog stories use Pi's selection. Use `--current` immediately after `plan`, `breakdown`, `run`, `start` or `implement` to bypass that override once. For example, `/tasker run --current ORD-R1`. A planning discussion keeps this choice for follow-up replies. Tasker requires Codex OAuth when delegating to `openai-codex`.
+
+If a different coding model is selected, Tasker starts its request at the explicit command and passes the relevant handoff. Changing only effort on the same coding model preserves the normal conversation. The active coding model has the usual development tools. Choose a trusted provider and check the scope before starting.
 
 Delegation sends the planning request, related conversation, Pi system and project instructions, selected Tasker records and read tool results to the chosen provider. The Tasker context filter excludes earlier conversation from the planner. On return it omits the planner’s tool calls and results from subsequent model requests, retaining the user messages, questions and visible answers. It leaves the original Pi transcript and earlier coding work in place. Switching models can still lose the prompt cache and ordinary Pi compaction can run on a long session. Other extensions may add content. Read-only mode restricts model tools and checks ordinary file arguments. It cannot isolate arbitrary extensions or guarantee that tool outputs contain no secrets. Use a local model for sensitive work.
 

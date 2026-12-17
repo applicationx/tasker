@@ -1,6 +1,6 @@
 ---
 name: tasker
-description: Set up or repair AppX Tasker task tracking, CLI, Pi widget and optional MCP on macOS, Windows or Linux. Use if Tasker is missing.
+description: Install or repair Tasker from GitHub source for Pi on macOS, Windows or Linux. Includes the CLI, live task list, optional MCP and model configuration.
 ---
 
 # Tasker for Pi
@@ -9,11 +9,15 @@ Use this skill once for setup or repair. The Pi extension handles day-to-day pla
 
 ## Install on this machine
 
-1. Use a trusted directory and the user's mise installation. Check `mise --version` and `mise exec -- node --version`. On macOS, if mise is missing and Homebrew is available, install it with `brew install mise`. Install missing Node with `mise use -g node@24` only if no working version is configured. A Cargo build needs Rust stable with a native linker. On a new Mac check `xcode-select -p` and let the user complete any Apple installer dialog.
-2. Run `mise exec -- node scripts/setup.mjs --check` relative to this skill. If the check reports a missing CLI or extension, run `mise exec -- node scripts/setup.mjs`. Check mode compares every extension module with the CLI without modifying files. The installer uses a compatible CLI or runs Cargo through mise. If Rust is absent, run `mise install rust@stable`. Do not replace a different local extension without reviewing it.
-3. Reload Pi with `/reload`, then use `/tasker help` in a trusted project. Verify the setup script with `--check`. The CLI is normally in `$CARGO_HOME/bin` or `~/.cargo/bin`. An explicit `PI_TASKER_BIN` must be an absolute path. Set `PI_CODING_AGENT_DIR` only for a custom Pi profile.
+1. Use a trusted directory. Check Git, Pi 1.10 or later, Node 24, Rust stable and a native linker. Prefer mise. Check `mise --version` and `mise exec -- node --version`. Use `mise install rust@stable` if missing. On a new Mac check `xcode-select -p` and let the user complete any Apple installer dialog. On Windows check for the MSVC C++ build tools. Keep existing tool choices when they work.
+2. **Public install from a repository URL.** Clone the release with `git clone --depth 1 --branch v0.1.1 https://github.com/applicationx/tasker.git` into an unused folder. From the parent run `mise exec -- node tasker/skills/pi/tasker/scripts/setup.mjs --source`. This builds the checkout using Cargo and the lockfile. Do not request private credentials. An existing compatible CLI is reused. From inside a trusted checkout drop the `tasker/` prefix.
+3. **Standalone skill.** If this folder was copied with its script, use `mise exec -- node scripts/setup.mjs` from the skill directory. It installs the tagged GitHub source if needed. If only the Markdown was copied or mise is unavailable, use `cargo install --git https://github.com/applicationx/tasker --tag v0.1.1 --locked tasker` and then `tasker pi install`. Use `cargo install --path . --locked` instead for a trusted checkout. If the CLI is outside PATH, run the absolute binary in `~/.cargo/bin` or `$CARGO_INSTALL_ROOT/bin` (Windows uses `tasker.exe`).
+4. **Verify.** Run the same script with `--check`, or `tasker pi install --check` for a direct Cargo install. This verifies the extension and both skills without changing them. For broader MCP access include `--mcp` during installation and verification. Use `/reload` in a trusted Pi project, then `/tasker help` and `/tasker model`. Use `/tasker web` only on request.
+5. The installer keeps differing local files. Review conflicts and preserve customized files. Use `--extension-only` if the user maintains their own skills. An explicit `PI_TASKER_BIN` must be absolute. Set `PI_CODING_AGENT_DIR` only for a custom profile. Never copy credentials or assume permission to switch model providers.
 
-## Nexus and authentication
+## Private AppX hosts only
+
+Use `--nexus` only when explicitly selected on an enrolled AppX machine. Public source builds require no AppX credentials.
 
 The Rust crate is `tasker` version `0.1.1`. The private package includes the CLI, MCP server, offline UI, Pi extension, this setup skill and the `programmer-researcher` skill. Its install registry `appx` is `sparse+https://nexus.appx-labs.com/repository/cargo-group/`. Do not install a similarly named public package. No source checkout or publishing credentials are needed. Check an existing authenticated Cargo installation first. The script sets the registry for the process only.
 
@@ -27,16 +31,16 @@ credential-provider = "cargo:macos-keychain"
 
 If authentication is missing, use the user's enrolled Vaultwarden helper and the exact Nexus AppX reader account. Resolve the matching item and fields locally. A trusted helper can pipe the Nexus HTTP Basic header (the string Basic, one space and Base64 of username, a colon and password) directly to `mise exec rust@stable -- cargo login --registry appx` on stdin with the OS provider. A short-lived `CARGO_REGISTRIES_APPX_TOKEN` injected by the secret provider into the setup process is another option. Never print the header, place credentials on a command line or in files, or pass them through chat. If this Mac is not enrolled, ask for local enrollment. Do not copy Windows credential state or fall back to another vault.
 
-If only this Markdown file was copied, configure the registry above and run `mise exec rust@stable -- cargo install --locked --registry appx --version =0.1.1 tasker`. Then run `~/.cargo/bin/tasker pi install` (Windows uses `$HOME/.cargo/bin/tasker.exe`). That command also installs the script. If the skill is customized, use `pi install --extension-only` on the Tasker executable.
-
 ## Optional MCP
 
 The widget uses the CLI directly. Only when broader MCP access is requested, run `mise exec -- node scripts/setup.mjs --mcp`, then `--check --mcp`. It registers `tasker mcp` over stdio through `pi mcp add tasker --exposure deferred -- <absolute-tasker-binary> mcp` and probes the server. It does not replace a different server. Check `/mcp` after reload. Avoid exposing every MCP tool directly to small models.
 
-## Optional planning model
+## Optional model and thinking settings
 
 - Preserve the user's selection. Only configure delegation when requested. Use `/tasker model` for the status. Select a physical model listed by `pi --list-models`. For Codex subscription access use `/login openai-codex` in Pi. Never read or copy auth files. Planning can send project instructions, code and relevant records to the provider.
-- Example for explicit delegation of both commands is `/tasker model both openai-codex/gpt-6.3-astra high`. Replace `both` with `plan` or `breakdown` to set just one. `/tasker model reset` clears both. `/tasker plan --current <goal>` and `/tasker breakdown --current <goal>` stay with the selected model for one discussion or breakdown. Never silently switch to a different billable provider.
+- Use `/tasker model both openai-codex/gpt-6.3-astra high` for both planning commands when this ID is available. Replace `both` with `plan` or `breakdown` to set just one. Coding stays on Pi's selected model by default.
+- Use `/tasker model code provider/model medium` to override explicit `run`, `start` and `implement` commands. Replace the ID with the actual one. `/tasker model code current high` changes just the effort. `/tasker model code reset` restores the coding default. `/tasker model reset` clears all overrides. Only use supported thinking levels.
+- Put `--current` immediately after `plan`, `breakdown`, `implement`, `start` or `run` to use Pi's choice once. Ordinary chat uses Pi's choice. Do not switch to a billable provider without consent.
 - Plan replies use the configured planner while the discussion is open. Implementation uses the selected coding model. When the worker is Qwen4, provide the shared constraints once, then a short concrete guide and focused acceptance check per step. Include the relevant file or symbol, exact behavior, edge cases and how to verify. Leave backlog stories at user outcome and acceptance level.
 
 ## Work and handoff

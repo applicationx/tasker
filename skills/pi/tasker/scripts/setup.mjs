@@ -1,12 +1,15 @@
-// Bootstrap on a trusted host. No shell, package checkout, global config edits or token on argv.
+// Run from a trusted checkout or the standalone skill. Never use a shell
+// or put credentials on argv. A public build needs no private registry.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const home = homedir();
 const windows = process.platform === "win32";
 const mise = windows ? "mise.exe" : "mise";
+const repository = "https://github.com/applicationx/tasker";
 const index = "sparse+https://nexus.appx-labs.com/repository/cargo-group/";
 const version = "0.1.1";
 const args = new Set(process.argv.slice(2));
@@ -38,16 +41,32 @@ function supported() {
 }
 
 function install() {
-  if (args.has("--check")) throw new Error("Missing Tasker " + version + " or newer. Run setup.mjs without --check to install from AppX Nexus.");
+  if (args.has("--check")) throw new Error("Missing Tasker " + version + " or newer. Run setup.mjs without --check to build from GitHub, or use --source in the Tasker checkout.");
   if (process.env.PI_TASKER_BIN) throw new Error("Update the selected PI_TASKER_BIN or unset it before installing.");
-  const cargoEnv = { ...env, CARGO_REGISTRIES_APPX_INDEX: index };
-  // Respect Cargo's registry and global providers unless a process token was supplied.
-  if (process.env.CARGO_REGISTRIES_APPX_TOKEN) {
-    cargoEnv.CARGO_REGISTRIES_APPX_TOKEN = process.env.CARGO_REGISTRIES_APPX_TOKEN;
-    cargoEnv.CARGO_REGISTRIES_APPX_CREDENTIAL_PROVIDER = "cargo:token";
+  const cargoEnv = { ...env };
+  let source;
+  if (args.has("--source")) {
+    // Resolve from this script, never from an arbitrary project opened in Pi.
+    const root = fileURLToPath(new URL("../../../../", import.meta.url));
+    if (!existsSync(join(root, "Cargo.toml")) || !existsSync(join(root, "pi-tasker", "index.ts"))) {
+      throw new Error("--source needs a trusted Tasker checkout. Omit it to use the GitHub release.");
+    }
+    source = ["--path", root];
+    console.log("Building Tasker from the local checkout", root);
+  } else if (args.has("--nexus")) {
+    cargoEnv.CARGO_REGISTRIES_APPX_INDEX = index;
+    // Leave the user's credential providers alone unless supplied a process token.
+    if (process.env.CARGO_REGISTRIES_APPX_TOKEN) {
+      cargoEnv.CARGO_REGISTRIES_APPX_TOKEN = process.env.CARGO_REGISTRIES_APPX_TOKEN;
+      cargoEnv.CARGO_REGISTRIES_APPX_CREDENTIAL_PROVIDER = "cargo:token";
+    }
+    source = ["--registry", "appx"];
+    console.log("Installing Tasker", version, "from the private AppX Cargo group.");
+  } else {
+    source = ["--git", repository, "--tag", "v" + version];
+    console.log("Building the public Tasker release", "v" + version, "from", repository);
   }
-  console.log("Installing Tasker", version, "from the AppX Nexus Cargo group using mise.");
-  run(mise, ["exec", "rust@stable", "--", "cargo", "install", "--locked", "--registry", "appx",
+  run(mise, ["exec", "rust@stable", "--", "cargo", "install", "--locked", ...source,
     "--version", "=" + version, "tasker"], { env: cargoEnv });
   if (!supported()) throw new Error("Check Cargo install.root and PI_TASKER_BIN.");
 }
@@ -75,14 +94,17 @@ function mcp() {
   console.log("Tasker MCP stdio tools available. Check /mcp after reloading.");
 }
 
-if ([...args].some(arg => !["--check", "--mcp"].includes(arg))) throw new Error("Expected --check or --mcp.");
+const flags = ["--check", "--mcp", "--source", "--nexus", "--extension-only"];
+if ([...args].some(arg => !flags.includes(arg))) throw new Error("Expected " + flags.join(", "));
+if (args.has("--source") && args.has("--nexus")) throw new Error("Choose one install source.");
 if (!isAbsolute(binary)) throw new Error("Use an absolute executable path.");
 if (!supported()) install();
 run(binary, ["changeset", "--help"]);
-const verify = ["pi", "install", "--agent-dir", agent, "--extension-only", "-o", "json"];
+const verify = ["pi", "install", "--agent-dir", agent, "-o", "json"];
+if (args.has("--extension-only")) verify.push("--extension-only");
 if (!args.has("--check")) {
   const result = JSON.parse(run(binary, verify));
-  console.log(result.written ? "Installed Pi extension." : "Pi extension already current.");
+  console.log(result.written ? "Installed Tasker for Pi." : "Tasker for Pi already current.");
 }
 run(binary, [...verify, "--check"]);
 if (args.has("--mcp")) mcp();
