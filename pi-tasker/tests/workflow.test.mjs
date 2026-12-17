@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, rmSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { Board, current, finished, line } from "../tasker.ts";
-import { excerpt, focusedMessages, handoff, intent, normalizeInput, requestedStory, storyBrief, toolFor } from "../context.ts";
+import { excerpt, focusedMessages, followThrough, handoff, intent, normalizeInput, requestedStory, storyBrief, toolFor } from "../context.ts";
 import { Checkpoint } from "../checkpoint.ts";
 
 const binary = process.env.PI_TASKER_BIN || resolve(import.meta.dirname, "../../target/debug", process.platform === "win32" ? "tasker.exe" : "tasker");
@@ -207,4 +207,24 @@ test("a shared board keeps another worker's active step when selecting a plan",a
   await assert.rejects(local.plan("One deliverable",["Part 1","Part 2"],[]),/Another worker/);
   await assert.rejects(local.progress(shared,plan.items[0].id,"Cannot overwrite another claim",true));
   assert.ok(!(await local.show(plan.id)).items[1].assignee);
+});
+
+test("only a silent normal Strata Qwen stop can be retried once", () => {
+  const message = {role:"assistant",model:"qwen4-35b",provider:"strata",stopReason:"stop",content:[{type:"thinking",thinking:""}]};
+  const ctx = {canContinue:false,pendingMessages:[]};
+  const turn = {message,turnIndex:2,context:ctx,outcome:"completed",toolResults:[],entries:[],continue:false};
+  for (const override of [{continue:true},{outcome:"error"},{outcome:"aborted"},{context:{...ctx,pendingMessages:[{}]}},
+    {message:{...message,stopReason:"aborted"}},{message:{...message,provider:"other"}},
+    {message:{...message,content:[{type:"text",text:"Waiting for approval"}]}}]) {
+    assert.equal(followThrough({...turn,...override},{}),undefined);
+  }
+  const session={recovered:false,reminded:false};
+  assert.equal(followThrough(turn,session).continue,true);
+  assert.equal(followThrough(turn,session),undefined);
+  const investigating = {...turn,message:{...message,stopReason:"toolUse"},toolResults:[{toolName:"read"}]};
+  assert.equal(followThrough(investigating,{plan:{}}),undefined);
+  const hint = followThrough(investigating,session);
+  assert.equal(hint.continue,undefined);
+  assert.equal(hint.entries[0].customType,"tasker.reminder");
+  assert.equal(followThrough(investigating,session),undefined);
 });

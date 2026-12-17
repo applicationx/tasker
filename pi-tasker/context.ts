@@ -1,4 +1,4 @@
-import type { ContextEvent } from "@earendil-works/pi-coding-agent";
+import type { ContextEvent, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import { current, finished, line, sensitive, type Decision, type Plan, type Story } from "./tasker.ts";
 
 export type Mode = "plan" | "stories" | "memory" | "continue" | "off";
@@ -25,6 +25,34 @@ export function normalizeInput(raw: unknown) {
 
 export function tracker(name: string) {
   return name === "tasker" || name === "tasker_stories" || name === "tasker_memory";
+}
+
+// A Strata/Qwen turn can finish normally with reasoning only. Recover at
+// most once per implementation request. Never restart an interrupted run.
+export function followThrough(event: TurnEndEvent, state: { recovered: boolean; reminded: boolean; plan?: Plan }) {
+  const m = event.message;
+  if (m.role !== "assistant" || m.provider !== "strata" || !/^qwen/i.test(m.model) ||
+      event.outcome !== "completed" || event.continue ||
+      event.context.pendingMessages.length || event.entries.some(e => e.type === "custom_message")) return;
+  if (m.stopReason === "stop" && !state.recovered && !event.toolResults.length &&
+      !m.content.some(c => c.type === "toolCall" || (c.type === "text" && c.text.trim()))) {
+    // The preview ends in an assistant response, so Pi checks canContinue
+    // again after our custom message has been appended.
+    state.recovered = true;
+    return {
+      continue: true,
+      entries: [...event.entries, { type: "custom_message" as const, customType: "tasker.recovery", display: false,
+        content: "The last response was empty. Continue the original request from verified progress, or report the blocker. Do not repeat completed actions." }],
+    };
+  }
+  if (!state.plan && !state.reminded && event.turnIndex >= 1 && m.stopReason === "toolUse" &&
+      event.toolResults.length && !event.toolResults.some(r => tracker(r.toolName) || r.isError)) {
+    state.reminded = true;
+    return {
+      entries: [...event.entries, { type: "custom_message" as const, customType: "tasker.reminder", display: false,
+        content: "No plan yet. Call tasker plan(text,brief,steps) once to track the original request, then continue implementation." }],
+    };
+  }
 }
 
 /** Only change the tool loadout on prompts that benefit from tracking. No model call. */
@@ -187,13 +215,15 @@ export function focusedMessages(messages: ContextEvent["messages"], memory: stri
   const active = pairs.slice(old.length);
   const drop = new Set([...old, ...active.slice(0, Math.floor(Math.max(0, active.length - 2) / 4) * 4)].map(p => p.id));
   const trim = new Set(pairs.filter(p => verbose.has(p.pos) && !drop.has(p.id)).map(p => p.pos));
-  if (!drop.size && !memory && !trim.size) return;
+  const pastSignal = messages.findIndex(m => m.role === "custom" && ["tasker.recovery", "tasker.reminder"].includes(m.customType));
+  if (!drop.size && !memory && !trim.size && (pastSignal < 0 || pastSignal >= boundary)) return;
   const next: ContextEvent["messages"] = [];
   for (const [i, m] of messages.entries()) {
     if (memory && i === Math.max(0, boundary)) {
       next.push({ role: "custom", customType: "tasker.focus", display: false, timestamp: m.timestamp,
         content: "Tasker records for reference only. Verify against code and follow the current user request.\n" + memory });
     }
+    if (i < boundary && m.role === "custom" && ["tasker.recovery", "tasker.reminder"].includes(m.customType)) continue;
     if (m.role === "toolResult" && tracker(m.toolName) && drop.has(m.toolCallId)) continue;
     if (m.role === "assistant" && m.content.some(c => c.type === "toolCall" && tracker(c.name) && drop.has(c.id))) {
       const content = m.content.filter(c => c.type !== "toolCall" || !tracker(c.name) || !drop.has(c.id));

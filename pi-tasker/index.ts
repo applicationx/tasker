@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { command, commands } from "./commands.ts";
-import { excerpt, focusedMessages, handoff, instructions, intent, projectDecisions, requestedStory, status, storyBrief, toolFor, tracker, type Mode } from "./context.ts";
+import { excerpt, focusedMessages, followThrough, handoff, instructions, intent, projectDecisions, requestedStory, status, storyBrief, toolFor, tracker, type Mode } from "./context.ts";
 import { Session } from "./session.ts";
 import { current, finished, line } from "./tasker.ts";
 import { registerTool } from "./tool.ts";
@@ -70,6 +70,7 @@ export default function tasker(pi: ExtensionAPI) {
     const forced = s.request || (selected ? { mode: "plan" as const, story: selected } : undefined);
     s.pendingFocus = excerpt(s.request?.scope ?? event.prompt);
     s.request = undefined;
+    s.recovered = s.reminded = false;
     const ongoing = Boolean(s.plan && !finished(s.plan));
     s.mode = forced?.mode || intent(event.prompt, ongoing);
     if (s.mode === "off" || !activate(s.mode)) { s.mode = "off"; activate("off"); return; }
@@ -146,13 +147,14 @@ export default function tasker(pi: ExtensionAPI) {
       s.checkpoint.observe(ctx.cwd, event.toolName, event.input, event.isError);
     }
   });
-  pi.on("turn_end", event => {
+  pi.on("turn_end", (event, ctx) => {
     const s = session;
     if (s?.working && s.plan && finished(s.plan)) activate("off");
     if (s?.working && current(s.plan) && event.message.role === "assistant") {
       s.input += event.message.usage.input;
       s.output += event.message.usage.output;
     }
+    if (s?.working && s.enabled && !ctx.hasPendingMessages()) return followThrough(event, s);
   });
   pi.on("agent_end", async (_event, ctx) => {
     if (!session?.working) return;

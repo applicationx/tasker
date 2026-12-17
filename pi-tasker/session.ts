@@ -18,6 +18,8 @@ export class Session {
   display: Display = "list";
   enabled = true;
   working = false;
+  recovered = false;
+  reminded = false;
   stale = false;
   restored = false;
   mode: Mode = "off";
