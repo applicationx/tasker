@@ -1,22 +1,28 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { Session } from "./session.ts";
-import { checked, finished, line } from "./tasker.ts";
+import { checkLimit, guideLimit, checked, finished, line } from "./tasker.ts";
 import { excerpt } from "./context.ts";
 import { versions } from "./research.ts";
 
 export type Proposal = {
   title: string; scope: string; outside: string; decision: string; reason: string;
   kind: "steps" | "stories";
-  outcomes: { title: string; check: string }[];
+  outcomes: { title: string; check: string; guide?: string }[];
 };
 
 export type Discussion = {
+  override?: string; since?: number;
   goal: string; rounds: number; inspected: boolean; answers: string[]; versions: string[]; sources: string[];
   draft?: Proposal; previous?: string; decisionId?: string; publishing?: boolean;
 };
 
-export function proposal(input: Proposal): Proposal {
-  const outcomes = input.outcomes.map(o => ({ title: checked(o.title, 140), check: checked(o.check, 200) }));
+export function proposal(input: Proposal, detailed = false): Proposal {
+  const guides = input.kind === "steps" && (detailed || input.outcomes.some(o => o.guide));
+  if (guides && input.outcomes.some(o => !o.guide)) throw new Error("Include guide and check for each implementation step.");
+  const outcomes = input.outcomes.map(o => ({
+    title: checked(o.title, 140), check: checked(o.check, checkLimit),
+    ...(guides ? { guide: checked(o.guide, guideLimit) } : {}),
+  }));
   if (!["steps", "stories"].includes(input.kind) || !outcomes.length || outcomes.length > 12 ||
       new Set(outcomes.map(o => o.title.toLowerCase())).size !== outcomes.length) {
     throw new Error("Provide distinct, testable outcomes and choose steps or stories.");
@@ -50,7 +56,7 @@ export function review(d: Discussion) {
     ...(d.versions.length ? ["Versioner · " + d.versions.join(" · ")] : []),
     d.sources.length ? "Lästa källor · " + d.sources.join(" · ") : "Inga verifierade webbkällor i denna dialog.",
     p.kind === "stories" ? "User stories · detaljplaneras när de startas" : "Ett changeset med väntande steg",
-    ...p.outcomes.map((o, i) => (i + 1) + ". " + o.title + " · " + o.check),
+    ...p.outcomes.map((o, i) => (i + 1) + ". " + o.title + (o.guide ? "\n   " + o.guide : "") + "\n   Kontroll · " + o.check),
     "Skriv en ändring, använd /tasker plan approve för att spara och godkänna beslutet eller /tasker plan cancel för att avbryta. Ingen kod startas.",
   ].join("\n");
 }
@@ -78,13 +84,17 @@ export async function planmode(s: Session, ctx: ExtensionCommandContext, args: s
     if (!text || /^(?:show|cancel|approve)(?:\s|$)/i.test(text)) {
       return ctx.ui.notify("Starta med /tasker plan <mål>. Pi undersöker och frågar före planering.", "info");
     }
-    const goal = excerpt(text);
-    s.dialog = { goal, rounds: 0, inspected: false, answers: [], sources: [], versions: versions(ctx.cwd), previous: s.plan?.id };
+    const once = /^--current(?:\s|$)/.test(text);
+    const prompt = once ? text.slice(9).trim() : text;
+    if (!prompt) throw new Error("/tasker plan [--current] <mål>");
+    const override = once ? undefined : s.planner?.choose(ctx, "plan");
+    const goal = excerpt(prompt);
+    s.dialog = { goal, override, since: Date.now(), rounds: 0, inspected: false, answers: [], sources: [], versions: versions(ctx.cwd), previous: s.plan?.id };
     s.select(ctx, undefined, false);
     s.display = "list";
     s.save();
     s.draw(ctx);
-    s.pi.sendUserMessage(text);
+    s.pi.sendUserMessage(prompt);
     return;
   }
   if (d.publishing) throw new Error("Sparar förslaget.");
@@ -123,7 +133,8 @@ export async function planmode(s: Session, ctx: ExtensionCommandContext, args: s
       s.draw(ctx);
       ctx.ui.notify(chosen.id + " · " + stories.map(r => r.id).join(", ") + " · /tasker start " + stories[0].id, "info");
     } else {
-      const plan = await s.board.plan(p.title, p.outcomes.map(o => o.title), [], undefined, undefined, scope, chosen.id, p.outcomes.map(o => o.check));
+      const plan = await s.board.plan(p.title, p.outcomes.map(o => o.title), [], undefined, undefined, scope, chosen.id,
+        p.outcomes.map(o => o.check), p.outcomes.flatMap(o => o.guide ? [o.guide] : []));
       if (finished(plan)) throw new Error("Den här planen är redan avslutad.");
       if (chosen.status === "proposed") await s.board.accept(chosen);
       const refreshed = await s.board.show(plan.id);

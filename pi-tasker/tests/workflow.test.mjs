@@ -6,7 +6,8 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { Board, current, finished, line } from "../tasker.ts";
 import { excerpt, focusedMessages, followThrough, handoff, inspection, intent, normalizeInput, requestedStory, startRequested, storyBrief, toolFor } from "../context.ts";
-import { profile, planningRule } from "../profile.ts";
+import { Planner, projectRead } from "../models.ts";
+import { profile, planningRule, delegation } from "../profile.ts";
 import { amended, carry, link, page, reminder } from "../scope.ts";
 import { summarize } from "../summary.ts";
 import { GitCapture, byContent, byId, head, parseProgress, evidenceLines } from "../git.ts";
@@ -343,7 +344,10 @@ for (const kind of ["stories","steps"]) test("scope approval saves only agreed "
   const draft={title:"Inloggning",kind,scope:"Extern inloggning",outside:"Registrering",decision:"Använd befintlig leverantör",reason:"Gemensam administration",
     outcomes:[{title:"Logga in",check:"Profilen syns"},{title:"Logga ut",check:"Profilen döljs"}]};
   assert.throws(()=>proposal({...draft,reason:"password: fake"}));
-  dialog.draft=proposal(draft);
+  const steps=draft.outcomes.map((o,i)=>({...o,guide:i ? "LogoutService handles POST" : "LoginService uses a session cookie"}));
+  if (kind==="steps") assert.throws(()=>proposal(draft,true),/guide/);
+  dialog.draft=proposal({...draft,outcomes:steps},true);
+  assert.equal(!!dialog.draft.outcomes[0].guide,kind==="steps");
   assert.match(review(dialog),/Registrering/);
   writeFileSync(join(cwd,"package.json"),'{"dependencies":{"next":"16.0.0"}}');
   await assert.rejects(planmode(session,ctx,"approve"),/versioner/);
@@ -371,6 +375,9 @@ for (const kind of ["stories","steps"]) test("scope approval saves only agreed "
     assert.deepEqual(session.plan.items.map(s=>s.expectation),["Profilen syns","Profilen döljs"]);
     const active=await b.start(session.plan);
     assert.match(handoff(active,undefined,""),/Profilen syns/);
+    assert.match(handoff(active),/LoginService uses a session cookie/);
+    assert.doesNotMatch(handoff(active),/LogoutService/);
+    assert.match(cli("get","task",current(active).id,"-p",b.prefix).description,/LoginService/);
     assert.doesNotMatch(handoff(active),/Profilen döljs/);
     await assert.rejects(b.plan(draft.title,["Logga in","Logga ut"],[],undefined,undefined,active.brief,d.id,["Fel","Profilen döljs"]),/different scope/);
     const step=current(active);
@@ -600,4 +607,106 @@ test("docs match the correct product and major, new minor needs a local API chec
   assert.match(helper.inspect("web_read",JSON.stringify({found:true,url:next}),versionsNext).warning,/Wrong major/);
   writeFileSync(join(cwd,"pom.xml"),pom+"<spring-security.version>7.1.3</spring-security.version>");
   assert.ok(!versions(cwd,repo).some(h=>h.includes("7.0.5")));
+});
+
+test("planner routing isolates history, applies high on continuations and restores the selected model and level",async t=>{
+  const {temp,cwd}=scratch(t);
+  const local={provider:"strata",id:"qwen4-35b",reasoning:true};
+  const expert={provider:"openai-codex",id:"expert",reasoning:true};
+  const notes=[], branch=[];
+  let router, virtual, level="low", signedIn=true;
+  const ctx={
+    isIdle:()=>true, model:local, hasUI:true, ui:{notify:m=>notes.push(m)},
+    sessionManager:{getBranch:()=>branch},
+    modelRegistry:{
+      find:(p,id)=>[local,expert,virtual].find(m=>m?.provider===p && m.id===id),
+      hasConfiguredAuth:()=>true, isUsingOAuth:()=>signedIn,
+    }
+  };
+  const pi={
+    getThinkingLevel:()=>level, setThinkingLevel:l=>{level=l;},
+    registerVirtualModel:r=>{router=r;virtual={...r,api:"pi-virtual"};},
+    unregisterVirtualModel:()=>{virtual=undefined;},
+    appendEntry:(customType,data)=>branch.push({type:"custom",customType,data}),
+    setModel:async m=>{ctx.model=m;branch.push({type:"model_change",provider:m.provider,modelId:m.id});return true;},
+  };
+  const planner=new Planner(pi,temp);
+  assert.equal(planner.choose(ctx,"plan"),undefined);
+  planner.configure(ctx,"both openai-codex/expert high");
+  assert.equal(planner.choose(ctx,"breakdown"),"openai-codex/expert:high");
+  assert.equal(existsSync(join(cwd,"tasker-models.json")),false);
+  assert.throws(()=>planner.configure(ctx,"both missing/bad high"));
+  signedIn=false;
+  assert.throws(()=>planner.choose(ctx,"plan"),/login openai-codex/);
+  signedIn=true;
+  await planner.start(ctx,planner.choose(ctx,"plan"),2);
+  assert.equal(planner.forQwen,true);
+  assert.equal(level,"high");
+  assert.match(delegation("breakdown",planner.forQwen),/guide,check/);
+  assert.equal(delegation("discuss",false),"");
+  const history=[{role:"user",timestamp:1},{role:"assistant",timestamp:1},{role:"user",timestamp:2},{role:"toolResult",timestamp:3}];
+  assert.deepEqual(planner.window(history),history.slice(2));
+  assert.deepEqual(planner.window(history.slice(0,2)),[]);
+  for(const reason of ["user","continuation","retry"]) assert.deepEqual(router.route({reason}),{model:expert,thinkingLevel:"high"});
+  assert.deepEqual(router.route({reason:"direct"}),{model:local,thinkingLevel:"low"});
+  const crash=[...branch];
+  await planner.restore(ctx);
+  assert.equal(ctx.model,local);assert.equal(level,"low");
+  assert.equal(planner.window(history),history);
+  assert.throws(()=>router.route({reason:"user"}));
+  ctx.model=expert;level="high";
+  await new Planner(pi,temp).recover({...ctx,sessionManager:{getBranch:()=>crash}});
+  assert.equal(ctx.model,local);assert.equal(level,"low");
+  planner.configure(ctx,"breakdown reset");
+  assert.equal(planner.choose(ctx,"breakdown"),undefined);
+  assert.equal(planner.choose(ctx,"plan"),"openai-codex/expert:high");
+  planner.configure(ctx,"reset");
+  assert.equal(planner.choose(ctx,"plan"),undefined);
+});
+
+test("delegated reads stay in the project and direct credential paths are blocked",t=>{
+  const {cwd,temp}=scratch(t);
+  for (const file of ["README.md",".env","keys.pem"]) writeFileSync(join(cwd,file),"example");
+  writeFileSync(join(temp,"neighbor"),"example");
+  assert.equal(projectRead(cwd,cwd,{path:"README.md"}),true);
+  for(const input of [{path:"../neighbor"},{path:join(temp,"neighbor")},{file:".env"},{filePath:"keys.pem"},{glob:"../*.md"}]){
+    assert.equal(projectRead(cwd,cwd,input),false);
+  }
+});
+
+test("only explicit planning uses overrides and --current keeps a whole discussion on Pi's selection",async t=>{
+  const {cwd}=scratch(t);
+  const sent=[],selected=[];
+  const ctx={cwd,isIdle:()=>true};
+  const s={enabled:true,pi:{sendUserMessage:text=>sent.push(text)},planner:{choose:(_,kind)=>{selected.push(kind);return "p/expert:high";}},
+    draw(){},save(){},select(){}};
+  await command(s,ctx,"breakdown Skriv test");
+  assert.equal(s.request.override,"p/expert:high");
+  await command(s,ctx,"breakdown --current Skriv test");
+  assert.equal(s.request.override,undefined);
+  await command(s,ctx,"implement Gör klart");
+  assert.equal(s.request.override,undefined);
+  await command(s,ctx,"plan --current Besluta");
+  assert.equal(s.dialog.override,undefined);
+  assert.deepEqual(sent,["Skriv test","Skriv test","Gör klart","Besluta"]);
+  assert.deepEqual(selected,["breakdown"]);
+});
+
+test("complete shared brief survives a new session and guidance is limited to the active step",async t=>{
+  const {cwd}=scratch(t);
+  const b=new Board(cwd);await b.open(true);
+  const brief="Shared requirement ".repeat(30)+"LAST_REQUIREMENT";
+  const guides=["Verify data ".repeat(42)+"contract","OTHER_STEP"];
+  const checks=["Observe ".repeat(27)+"status","Next check"];
+  const args=["Search",["Prepare data","Return matching entries"],[],undefined,undefined,brief,undefined,checks,guides];
+  const p=await b.plan(...args);
+  assert.equal((await b.plan(...args)).id,p.id);
+  await assert.rejects(b.plan(...args.slice(0,8),[guides[0]]),/guide/);
+  await assert.rejects(b.plan(...args.slice(0,8),["password: example",guides[1]]),/secret/);
+  const active=await b.start(p);
+  const summary=handoff(active);
+  for (const word of ["LAST_REQUIREMENT","contract","status"])assert.match(summary,new RegExp(word));
+  assert.doesNotMatch(summary,/OTHER_STEP/);
+  assert.ok(summary.length<=2020);
+  assert.match(handoff({...active,items:active.items.map(s=>({...s,guide:null}))}),/LAST_REQUIREMENT/);
 });

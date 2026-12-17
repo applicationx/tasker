@@ -88,6 +88,14 @@ pub(crate) fn plan_tasks(
             "Supply one nonempty --expect for each --step or omit all expectations",
         ));
     }
+    if !args.guides.is_empty()
+        && (args.guides.len() != args.steps.len()
+            || args.guides.iter().any(|text| text.trim().is_empty()))
+    {
+        return Err(AppError::input(
+            "Supply one nonempty --guide for each --step or omit all guides",
+        ));
+    }
     let edges = dependencies(args.steps.len(), &args.after)?;
     let mut tasks: Vec<Task> = Vec::with_capacity(args.steps.len());
     for (header, after) in args.steps.iter().zip(edges) {
@@ -96,6 +104,9 @@ pub(crate) fn plan_tasks(
         }
         let id = allocate_task_id(project, meta)?;
         let mut task = new_task(project, actor, id, header.clone(), task_type.clone());
+        if let Some(guide) = args.guides.get(tasks.len()) {
+            task.description = guide.trim().to_owned();
+        }
         if let Some(expectation) = args.expectations.get(tasks.len()) {
             task.tags.push("plan-check".into());
             task.acceptance_criteria.push(AcceptanceCriterion {
@@ -202,6 +213,11 @@ fn step(task: &Task, tasks: &HashMap<String, Task>, config: &ProjectConfig) -> V
         .find(|c| c.kind == ContextKind::Progress);
     json!({
         "id": task.id, "header": task.header, "state": task.state, "revision": task.revision,
+        "guide": if task.task_type != "story" && !task.description.is_empty() {
+            Some(&task.description)
+        } else {
+            None
+        },
         "expectation": if task.task_type != "story" && task.tags.iter().any(|tag| tag == "plan-check")
              && task.acceptance_criteria.len() == 1 && task.acceptance_criteria[0].id == "AC-1" {
             Some(&task.acceptance_criteria[0].text)

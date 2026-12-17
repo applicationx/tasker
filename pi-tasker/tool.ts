@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
-import { current, finished, line, type Plan } from "./tasker.ts";
+import { checkLimit, guideLimit, current, finished, line, type Plan } from "./tasker.ts";
 import { normalizeInput, status, storyBrief, toolFor } from "./context.ts";
 import { proposal, review, type Proposal } from "./planning.ts";
 import { page } from "./scope.ts";
@@ -18,6 +18,8 @@ const params = Type.Object({
   steps: Type.Optional(Type.Array(Type.String(), { maxItems: 24 })),
   after: Type.Optional(Type.Array(Type.String(), { description: "Step dependencies e.g. 2:1.", maxItems: 60 })),
 });
+const guide = Type.String({ maxLength: guideLimit, description: "File or symbol, contract, constraints and edge cases for this step." });
+const check = Type.String({ maxLength: checkLimit, description: "Focused test with expected result." });
 const preview = Type.Object({
   title: Type.String({ maxLength: 120 }), scope: Type.String({ maxLength: 250 }),
   outside: Type.String({ maxLength: 145, description: "Explicit exclusions." }),
@@ -25,7 +27,7 @@ const preview = Type.Object({
   reason: Type.String({ maxLength: 240 }),
   kind: Type.String({ enum: ["steps", "stories"] }),
   outcomes: Type.Array(Type.Object({
-    title: Type.String({ maxLength: 140 }), check: Type.String({ maxLength: 200, description: "Observable acceptance." }),
+    title: Type.String({ maxLength: 140 }), check, guide: Type.Optional(guide),
   }), {minItems: 1, maxItems: 12}),
 }, {additionalProperties: false});
 const breakdown = Type.Object({
@@ -33,6 +35,7 @@ const breakdown = Type.Object({
   brief: Type.String({ description: "One line, constraints and acceptance checks. Max 600 characters." }),
   steps: Type.Array(Type.String({maxLength: 140}), {minItems: 1, maxItems: 24}),
   after: params.properties.after,
+  details: Type.Optional(Type.Array(Type.Object({ guide, check }), { maxItems: 24 })),
 });
 const backlog = Type.Object({
   ...common, action: Type.String({ enum: ["stories", "story", "decision", "fact", "recall"] }),
@@ -43,7 +46,7 @@ const backlog = Type.Object({
 const memory = Type.Object({
   ...common, action: Type.String({ enum: ["story", "history", "recall", "status", "fact", "decision"] }),
 });
-type Input = Static<typeof params> & Static<typeof backlog>;
+type Input = Static<typeof params> & Static<typeof backlog> & Pick<Static<typeof breakdown>, "details">;
 const definitions = [
   { name: "tasker_scope", parameters: preview, description: "Preview agreed scope for the user. Creates no records. No implementation." },
   { name: "tasker_breakdown", parameters: breakdown, description: "Save one proposed changeset after inspecting the project. Implementation waits for the user." },
@@ -105,7 +108,12 @@ async function act(s: Session, ctx: ExtensionToolContext, p: Input, signal?: Abo
       const parent = s.story?.id;
       if (id && !parent) throw new Error("Use a standalone plan without id. Only the user selects a story.");
       if (s.story && id && s.story.id !== id) throw new Error("Use the selected story.");
-      const plan = await b.plan(text, p.steps, p.after || [], parent, signal, p.brief);
+      const details = s.mode === "breakdown" ? p.details : undefined;
+      if ((details || (s.mode === "breakdown" && s.planner.forQwen)) && details?.length !== p.steps.length) {
+        throw new Error("Supply details with one {guide,check} per step in order.");
+      }
+      const plan = await b.plan(text, p.steps, p.after || [], parent, signal, p.brief, undefined,
+        details?.map(o => o.check), details?.map(o => o.guide));
       s.select(ctx, plan, true, s.pendingFocus);
       if (s.mode === "breakdown") return plan.id + " saved with " + plan.total + " pending steps. Show the plan and stop. User can run /tasker run " + plan.id;
       s.select(ctx, await b.start(plan, undefined, signal));
@@ -136,7 +144,13 @@ async function act(s: Session, ctx: ExtensionToolContext, p: Input, signal?: Abo
       return `Fact ${fact.id} saved.`;
     }
     case "recall": {
-      if (working && id === "SCOPE" && s.plan) return page(ctx, s.scope, text, s.viewed);
+      if (working && id === "SCOPE" && s.plan) {
+        if (s.scope.original) return page(ctx, s.scope, text, s.viewed);
+        if (s.viewed.has(0)) return "No further private prompt. Work from the current step or ask one concrete question.";
+        s.viewed.add(0);
+        return "Complete shared brief: " + line(s.plan.brief || s.plan.title, 600) +
+          "\nThe next step arrives after done. Do not search for a board or previous chat.";
+      }
       if (working && id && s.story?.id === id) {
         const first = Math.max(0, Number.parseInt(text, 10) - 1 || 0);
         const open = s.story.acceptance_criteria.filter(c => !c.completed);
@@ -210,11 +224,14 @@ export function registerTool(pi: ExtensionAPI, session: () => Session | undefine
         const d = s.dialog;
         if (!d || !d.rounds || !d.inspected || d.decisionId) throw new Error("Inspect the project and ask the user first.");
         if (d.draft) throw new Error("A preview is ready. Stop and wait for the user.");
-        d.draft = proposal(p as Proposal);
+        d.draft = proposal(p as Proposal, s.planner.forQwen);
         s.draw(ctx);
         const summary = review(d);
         if (ctx.hasUI) ctx.ui.notify(summary, "info");
-        return { content: [{ type: "text", text: summary }], details: undefined };
+        const message = s.planner.running && ctx.hasUI
+          ? "Preview shown to user. Wait for /tasker plan approve or further instructions. No implementation."
+          : summary;
+        return { content: [{ type: "text", text: message }], details: undefined };
       }
       const input = s.mode === "breakdown" ? { ...p, action: "plan" } : p;
       const reply = await act(s, ctx, input as Input, signal);

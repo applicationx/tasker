@@ -2,6 +2,7 @@ import { watch, type FSWatcher } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Board, current, finished, line, type Plan, type Story } from "./tasker.ts";
+import type { Planner } from "./models.ts";
 import type { Discussion } from "./planning.ts";
 import { DocumentVersions } from "./research.ts";
 import { GitCapture } from "./git.ts";
@@ -16,6 +17,7 @@ type Selection = { key: string; project: string; path: string; plan?: string; fo
 export class Session {
   readonly board: Board;
   readonly pi: ExtensionAPI;
+  readonly planner: Planner;
   plan?: Plan;
   dialog?: Discussion;
   backlog?: Story[];
@@ -28,7 +30,7 @@ export class Session {
   stale = false;
   restored = false;
   mode: Mode = "off";
-  request?: { mode: Mode; story?: string; scope?: string; only?: string; revision?: number };
+  request?: { mode: Mode; override?: string; story?: string; scope?: string; only?: string; revision?: number };
   only?: string;
   readonly viewed = new Set<number>();
   readonly docs = new DocumentVersions();
@@ -52,7 +54,8 @@ export class Session {
   private pending?: ReturnType<typeof setTimeout>;
   private disposed = false;
 
-  constructor(pi: ExtensionAPI, ctx: ExtensionContext) {
+  constructor(pi: ExtensionAPI, ctx: ExtensionContext, planner: Planner) {
+    this.planner = planner;
     this.pi = pi;
     this.board = new Board(ctx.cwd);
   }
@@ -94,6 +97,10 @@ export class Session {
         throw new Error("Planen hör till ett annat Tasker-projekt. Kontrollera vald arbetsmapp.");
       }
       this.dialog = { ...pin.dialog, publishing: false };
+      if (this.dialog.override && this.planner.choose(ctx, "plan") !== this.dialog.override) {
+        this.dialog.override = undefined;
+        if (ctx.hasUI) ctx.ui.notify("Modellval ändrat. Fortsätt med den valda Pi-modellen eller starta en ny plan.", "info");
+      }
       this.draw(ctx);
       return;
     }
@@ -110,7 +117,7 @@ export class Session {
       const label = d.draft ? (d.draft.kind === "stories" ? "user stories" : "steg") : "";
       const title = d.draft ? "Utkast · " + d.draft.outcomes.length + " " + label : "Utforskar";
       ctx.ui.setWidget("tasker", [
-        "◌ Planläge · " + title + " · " + line(d.draft?.title || d.goal || "Inga kodändringar", 92),
+        "◌ Planläge · " + (d.override ? d.override + " · " : "") + title + " · " + line(d.draft?.title || d.goal || "Inga kodändringar", 92),
         d.draft ? "  /tasker plan show · /tasker plan approve · /tasker plan cancel" : "  Svara i chatten · /tasker plan cancel",
       ], { placement: "aboveEditor" });
       return;

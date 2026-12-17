@@ -1559,6 +1559,10 @@ fn changeset_lifecycle_and_fact_visibility() {
             "Records persist",
             "--expect",
             "GET returns orders",
+            "--guide",
+            "Use the orders table",
+            "--guide",
+            "Map records to public fields",
             "--after",
             "2:1",
             "-o",
@@ -1569,6 +1573,8 @@ fn changeset_lifecycle_and_fact_visibility() {
     assert_eq!(created["tasks"][1]["id"], "DEM-2");
     let show = || ok(root, &["changeset", "show", "DEM-R1", "-o", "json"]);
     assert_eq!(show()["brief"], "Return orders newest first");
+    assert_eq!(show()["items"][0]["guide"], "Use the orders table");
+    assert_eq!(show()["items"][1]["guide"], "Map records to public fields");
     assert_eq!(show()["items"][0]["expectation"], "Records persist");
     assert_eq!(show()["items"][0]["remaining"], 1);
     assert_eq!(show()["items"][1]["expectation"], "GET returns orders");

@@ -553,6 +553,9 @@ pub struct CreateChangesetArgs {
     /// Add a plan-check acceptance criterion to each step, in step order. Supply one per step or none
     #[arg(long = "expect", value_name = "CHECK")]
     pub expectations: Vec<String>,
+    /// Step-specific implementation context in task descriptions. Supply one per step or none
+    #[arg(long = "guide", value_name = "GUIDE")]
+    pub guides: Vec<String>,
     /// Make a step depend on an earlier step, e.g. 3:1. Repeat for multiple edges
     #[arg(long, value_name = "STEP:PREREQUISITE")]
     pub after: Vec<String>,

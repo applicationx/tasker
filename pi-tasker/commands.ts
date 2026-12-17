@@ -1,5 +1,5 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { available, current, finished, line, type Plan } from "./tasker.ts";
+import { checkLimit, guideLimit, available, current, finished, line, type Plan } from "./tasker.ts";
 import { carry, entry } from "./scope.ts";
 import { summarize } from "./summary.ts";
 import { planmode } from "./planning.ts";
@@ -24,6 +24,7 @@ const options = {
   accept: "Granska och godkänn ett beslut",
   compact: "Minimera listan",
   hide: "Dölj listan",
+  model: "Visa eller välj modell för plan och breakdown",
   web: "Öppna Tasker i webbläsaren",
   off: "Pausa Tasker i sessionen",
   on: "Aktivera Tasker i sessionen",
@@ -66,6 +67,7 @@ const help = [
   "  /tasker accept <besluts-id>  ·  granska och godkänn",
   "Visa",
   "  /tasker show  ·  /tasker compact  ·  /tasker hide  ·  /tasker web",
+  "  /tasker model  ·  visa eller ändra planeringsmodeller",
   "  /tasker off  ·  /tasker on  ·  /tasker help",
 ].join("\n");
 
@@ -96,7 +98,7 @@ function inspect(ctx: ExtensionCommandContext, plan: Plan) {
   ctx.ui.notify([
     plan.id + " · " + line(plan.title),
     ...(plan.brief ? [line(plan.brief, 600)] : []),
-    ...plan.items.map(t => `${t.id}  ${line(t.state)}  ${line(t.header)}${t.blocked_by.length ? " ← " + t.blocked_by.join(", ") : ""}${t.expectation ? "\n  " + line(t.expectation, 200) : ""}`),
+    ...plan.items.map(t => `${t.id}  ${line(t.state)}  ${line(t.header)}${t.blocked_by.length ? " ← " + t.blocked_by.join(", ") : ""}${t.guide ? "\n  " + line(t.guide, guideLimit) : ""}${t.expectation ? "\n  " + line(t.expectation, checkLimit) : ""}`),
     ...plan.decisions.map(d => `${d.id}  ${d.status}  ${line(d.title)}`),
     ...plan.references.map(f => `${f.id}  ${line(f.title)}`),
   ].join("\n"), "info");
@@ -117,6 +119,7 @@ export async function command(s: Session, ctx: ExtensionCommandContext, args: st
   if (op === "help" || !commands.includes(op)) return ctx.ui.notify(help, "info");
   if (op === "plan") return planmode(s, ctx, value);
   if (s.dialog) throw new Error("Avsluta planläget med /tasker plan approve eller /tasker plan cancel först.");
+  if (op === "model") return s.planner.configure(ctx, value);
   if (op === "off" || op === "on") {
     s.enabled = op === "on";
     s.save();
@@ -131,8 +134,12 @@ export async function command(s: Session, ctx: ExtensionCommandContext, args: st
   }
   if ((op === "implement" || op === "stories" || op === "breakdown") && value) {
     if (!ctx.isIdle()) throw new Error("Vänta tills Pi är klar med nuvarande steg.");
-    s.request = { mode: op === "implement" ? "plan" : op };
-    s.pi.sendUserMessage(op === "stories" ? "Planera user stories i backloggen. " + value : value);
+    const once = op === "breakdown" && /^--current(?:\s|$)/.test(value);
+    const prompt = once ? value.slice(9).trim() : value;
+    if (!prompt) throw new Error("/tasker breakdown [--current] <mål>");
+    const override = op === "breakdown" && !once ? s.planner?.choose(ctx, op) : undefined;
+    s.request = { mode: op === "implement" ? "plan" : op, ...(override ? { override } : {}) };
+    s.pi.sendUserMessage(op === "stories" ? "Planera user stories i backloggen. " + prompt : prompt);
     return;
   }
   if (op === "implement" || op === "breakdown") return ctx.ui.notify(help, "info");
@@ -165,7 +172,7 @@ export async function command(s: Session, ctx: ExtensionCommandContext, args: st
     s.request = { mode: "continue", only: choice.step, revision: choice.revision };
     s.pi.sendUserMessage(choice.step
       ? "Genomför och verifiera endast " + choice.step + " i " + plan.id + ". Stanna efter det steget."
-      : "Implementera planen " + plan.id + ". Fortsätt från aktuellt steg och verifiera hela uppdraget.");
+      : "Genomför det valda uppdraget i den här projektmappen. Planen är laddad. Börja med det aktuella steget, verifiera det och anropa tasker done. Då får du nästa steg. Fortsätt tills hela uppdraget är verifierat.");
     return;
   }
   if (op === "web") {

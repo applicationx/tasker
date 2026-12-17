@@ -6,6 +6,8 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { promisify } from "node:util";
 
+export const guideLimit = 600;
+export const checkLimit = 260;
 export type RecordRef = { tags?: string[]; id: string; title: string; revision: number; status: string };
 export type Decision = RecordRef & {
   scope: "linked" | "project"; superseded_by?: string; content?: string;
@@ -23,7 +25,7 @@ type Task = {
 export type Story = Task;
 export type StoryInput = { title: string; description?: string; criteria?: string[] };
 export type Step = Pick<Task, "id" | "header" | "state" | "revision" | "assignee"> & {
-  dependencies: string[]; blocked_by: string[]; remaining: number; progress?: string; expectation?: string | null; git?: Evidence;
+  dependencies: string[]; blocked_by: string[]; remaining: number; progress?: string; expectation?: string | null; guide?: string | null; git?: Evidence;
 };
 export type Summary = {
   id: string; status: string; title: string; total: number; done: number; active: number;
@@ -282,14 +284,17 @@ export class Board {
     return created;
   }
 
-  async plan(title: string, steps: string[], after: string[], parent?: string, signal?: AbortSignal, brief?: string, decision?: string, expectations: string[] = []) {
+  async plan(title: string, steps: string[], after: string[], parent?: string, signal?: AbortSignal, brief?: string, decision?: string, expectations: string[] = [], guides: string[] = []) {
     const name = checked(title);
     const labels = steps.map(s => checked(s));
     if (!labels.length || new Set(labels).size !== labels.length) throw new Error("Provide distinct steps.");
     const args = ["changeset", "create", ...labels.map(s => "--step=" + s), ...after.map(e => "--after=" + e)];
-    const checks = expectations.map(text => checked(text, 200));
+    const checks = expectations.map(text => checked(text, checkLimit));
     if (checks.length && checks.length !== labels.length) throw new Error("Provide an expectation for every step.");
     args.push(...checks.map(text => "--expect=" + text));
+    const details = guides.map(text => checked(text, guideLimit));
+    if (details.length && details.length !== labels.length) throw new Error("Provide a guide for every step.");
+    args.push(...details.map(text => "--guide=" + text));
     if (brief) args.push("--brief=" + checked(brief, 600));
     if (decision) args.push("--decision=" + this.id(decision, "D"));
     const prior = (await this.history(parent)).find(p => !finished(p) && sameTitle(p.title, name) &&
@@ -299,7 +304,8 @@ export class Board {
       if (match.items.some(t => active(match, t) && t.assignee !== this.identity)) {
         throw new Error("Another worker owns the active step. Choose a separate scope.");
       }
-      if (match.items.length === labels.length && match.items.every((t, i) => sameTitle(t.header, labels[i]) && (t.expectation || "") === (checks[i] || "")) &&
+      if (match.items.length === labels.length && match.items.every((t, i) => sameTitle(t.header, labels[i]) &&
+          (t.expectation || "") === (checks[i] || "") && (t.guide || "") === (details[i] || "")) &&
           (match.brief || "") === (brief || "") && (!decision || match.decisions.some(d => d.id === decision))) return match;
       throw new Error("An open changeset has this title with a different scope. Use a more specific title or ask to resume it.");
     }

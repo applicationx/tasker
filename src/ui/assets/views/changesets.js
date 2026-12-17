@@ -125,6 +125,7 @@ function planDetails(ctx, plan, decisions) {
         el("span", { className: "cs-symbol", "aria-hidden": "true", text: symbol }),
         el("span", { className: "cs-copy" },
           el("span", { className: "cs-head" }, el("span", { className: "cs-id", text: task.id }), task.header),
+          active && task.description ? el("span", { className: "cs-proof", text: task.description }) : null,
           (task.acceptance_criteria || []).map(check => el("span", { className: "cs-proof", text: (check.completed ? "✓ " : "□ ") + check.text })),
           blocked.length ? el("span", { className: "cs-block", text: `Waiting for ${blocked.join(", ")}` }) : null,
           proof ? el("span", { className: "cs-proof", text: proof }) : null,

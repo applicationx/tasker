@@ -1,9 +1,11 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { Planner, projectRead } from "./models.ts";
 import { command, completions } from "./commands.ts";
 import { excerpt, focusedMessages, followThrough, handoff, inspection, instructions, intent, projectDecisions, requestedStory, startRequested, status, storyBrief, toolFor, tracker, type Mode } from "./context.ts";
 import { discussionMemory, discussionRule } from "./planning.ts";
 import { evidence, research, versions } from "./research.ts";
-import { profile } from "./profile.ts";
+import { delegation, profile } from "./profile.ts";
 import { reminder } from "./scope.ts";
 import { Session } from "./session.ts";
 import { current, finished, line } from "./tasker.ts";
@@ -16,6 +18,7 @@ function report(ctx: ExtensionContext, e: unknown) {
 export default function tasker(pi: ExtensionAPI) {
   if (process.env.PI_TASKER === "0") return;
   let session: Session | undefined;
+  const planner = new Planner(pi, getAgentDir());
   const permitted = (ctx: ExtensionContext) => ctx.isProjectTrusted() &&
     !process.argv.includes("--no-tools");
 
@@ -59,7 +62,8 @@ export default function tasker(pi: ExtensionAPI) {
     session = undefined;
     if (!permitted(ctx)) return;
     try {
-      session = new Session(pi, ctx);
+      await planner.recover(ctx);
+      session = new Session(pi, ctx, planner);
       await session.restore(ctx);
     } catch (e) { report(ctx, e); }
   }
@@ -82,9 +86,16 @@ export default function tasker(pi: ExtensionAPI) {
     s.offered = step && { id: step.id, revision: step.revision };
     const source = s.working && s.enabled && s.plan
       ? reminder(ctx, s.scope, event.messages, step?.header || s.plan.title, s.requested) : "";
-    return focusedMessages(event.messages, s.enabled ? [s.memory, source].filter(Boolean).join("\n") : "");
+    const messages = planner.window(event.messages);
+    if (planner.running && !messages.length) {
+      ctx.abort();
+      return { messages: [] };
+    }
+    return focusedMessages(messages, s.enabled ? [s.memory, source].filter(Boolean).join("\n") : "") ??
+      (messages !== event.messages ? { messages } : undefined);
   });
-  pi.on("session_shutdown", (_event, ctx) => {
+  pi.on("session_shutdown", async (_event, ctx) => {
+    if (planner.running) await planner.restore(ctx);
     session?.dispose(ctx);
     session = undefined;
   });
@@ -96,6 +107,17 @@ export default function tasker(pi: ExtensionAPI) {
     if (!s?.enabled || (event.messageType !== "user" && !s.dialog) || !permitted(ctx)) {
       activate("off");
       return;
+    }
+    const override = s.dialog?.override ?? (s.request?.mode === "breakdown" ? s.request.override : undefined);
+    if (override && event.messageType === "user") {
+      try {
+        await planner.start(ctx, override, s.dialog?.since ?? Date.now());
+      } catch (e) {
+        ctx.abort();
+        report(ctx, e);
+        s.request = undefined;
+        return;
+      }
     }
     if (s.dialog) {
       const d = s.dialog;
@@ -128,7 +150,7 @@ export default function tasker(pi: ExtensionAPI) {
         } catch (e) { report(ctx, e); }
       }
       const web = pi.getActiveTools().includes("web_read") && pi.getActiveTools().includes("web_search");
-      return { systemPrompt: [event.systemPrompt, discussionRule(!d.rounds), research(d.versions, web)].join("\n") };
+      return { systemPrompt: [event.systemPrompt, discussionRule(!d.rounds), delegation("discuss", planner.forQwen), research(d.versions, web)].filter(Boolean).join("\n") };
     }
     if (event.messageType !== "user") return;
     const selected = s.request ? undefined : requestedStory(event.prompt);
@@ -140,6 +162,7 @@ export default function tasker(pi: ExtensionAPI) {
     s.pendingFocus = excerpt(s.requested);
     s.request = undefined;
     s.recovered = s.reminded = false;
+    s.verifiedStep = undefined;
     const ongoing = Boolean(s.plan && !finished(s.plan));
     const review = Boolean(s.plan && /^(?:slutför|verifiera|kontrollera|review|verify|finish)\b.*(?:ursprung|hela|slutkontroll|original|whole)/i.test(event.prompt));
     const run = ongoing && (startRequested(event.prompt) || forced?.mode === "continue");
@@ -187,6 +210,7 @@ export default function tasker(pi: ExtensionAPI) {
       const check = s.mode === "plan" && (s.story || /spring boot|oauth|openid|\b(?:react|next[.]?js|angular|vue|svelte|vite|rust|jdk|typescript)\b|upgrade|uppgradera/i.test(event.prompt));
       const web = pi.getActiveTools().includes("web_read") && pi.getActiveTools().includes("web_search");
       return { systemPrompt: [event.systemPrompt, instructions(s.mode, forced?.story, profile(ctx.model?.id), s.only),
+        s.mode === "breakdown" ? delegation("breakdown", planner.forQwen) : "",
         check ? research(versions(ctx.cwd), web) : "",
         s.plan && /\b(?:commit|checka in)\b/i.test(event.prompt) ? "Only if the user requests a Git commit, include the applicable Tasker ID in a Tasker: trailer." : ""].filter(Boolean).join("\n") };
     } catch (e) {
@@ -212,6 +236,9 @@ export default function tasker(pi: ExtensionAPI) {
   });
   pi.on("tool_call", event => {
     const s = session;
+    if (s && planner.running && inspection(event.toolName) && !projectRead(s.board.key, s.board.cwd, event.input)) {
+      return { block: true, reason: "Planning can inspect ordinary files inside the current project only." };
+    }
     if (s?.dialog) {
       if (discoveryTool(event.toolName) || (event.toolName === "tasker_scope" && s.dialog?.rounds)) return;
       return { block: true, reason: "Read-only discussion. Inspect and ask the user before previewing scope." };
@@ -271,7 +298,8 @@ export default function tasker(pi: ExtensionAPI) {
     }
     if (s?.working && s.enabled && !ctx.hasPendingMessages()) return followThrough(event, s);
   });
-  pi.on("agent_end", async (_event, ctx) => {
+  pi.on("agent_settled", async (_event, ctx) => {
+    try { await planner.restore(ctx); } catch (e) { report(ctx, e); }
     restoreTools();
     if (!session?.working) return;
     try { await session.settle(ctx); } catch (e) { report(ctx, e); }

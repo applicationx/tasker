@@ -1,7 +1,7 @@
 import type { ContextEvent, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import { planningRule, profile, workingRule, type Profile } from "./profile.ts";
 import { plain } from "./scope.ts";
-import { current, finished, line, type Decision, type Plan, type Story } from "./tasker.ts";
+import { checkLimit, guideLimit, current, finished, line, type Decision, type Plan, type Story } from "./tasker.ts";
 
 export type Mode = "plan" | "stories" | "memory" | "continue" | "breakdown" | "discuss" | "off";
 
@@ -16,7 +16,7 @@ export function toolFor(mode: Mode) {
 // and let Pi validate their elements against the original schema.
 export function normalizeInput(raw: unknown) {
   const args = { ...(raw as Record<string, unknown>) };
-  for (const key of ["steps", "after", "stories", "outcomes"]) {
+  for (const key of ["steps", "after", "stories", "outcomes", "details"]) {
     const value = args[key];
     if (typeof value !== "string" || value.length > 65536 || !value.trimStart().startsWith("[")) continue;
     try {
@@ -56,8 +56,8 @@ export function followThrough(event: TurnEndEvent, state: { recovered: boolean; 
     state.verifiedStep = step.id;
     return {
       entries: [...event.entries, { type: "custom_message" as const, customType: "tasker.check",
-        display: false, content: "If verified, record tasker done(text=outcome and check) for " + step.id +
-          " " + line(step.header, 100) + ". Leave it open if incomplete. Respect the user's stopping point." }],
+        display: false, content: "Before replying, if verified call tasker(action=done,text=outcome and check) for " + step.id +
+          " " + line(step.header, 100) + ". If incomplete keep open. Respect the user's stopping point." }],
     };
   }
   if (!state.plan && !state.reminded && event.turnIndex >= 1 && m.stopReason === "toolUse" &&
@@ -132,7 +132,8 @@ export function status(plan: Plan) {
   const step = current(plan);
   const result = `${plan.id} ${plan.done}/${plan.total} done.`;
   if (step) return `Current id="${step.id}" · ${line(step.header)} (${plan.done}/${plan.total} done)` +
-    (step.expectation ? " · Verify before done: " + line(step.expectation, 200) : "");
+    (step.guide ? "\nImplementation brief (verify in code): " + line(step.guide, guideLimit) : "") +
+    (step.expectation ? "\nVerify before done: " + line(step.expectation, checkLimit) : "");
   if (finished(plan)) return result + " Tracking finished. Report verification and gaps to the user. No further Tasker calls." + (plan.closed ? ` ${plan.closed} closed without completion.` : "") +
     (plan.stories.length ? " User acceptance pending. Never report the story as accepted." : "");
   if (plan.active) return result + " Another worker owns the active step. Stop and report the conflict.";
@@ -176,13 +177,14 @@ export function handoff(plan: Plan, story?: Story, request = "") {
   const more = criteria.length > 3 ? " (+more via recall with story id and text=4)" : "";
   return budget([
     `Goal ${plan.id}: ${line(plan.title, 90)}${story ? " · " + line(story.header, 80) : ""}${plan.stories.length ? " · " + plan.stories.join(", ") : ""}`,
-    status(plan), scope ? (request ? "Earlier request: " : "Scope: ") + line(scope, 440) : "",
+    status(plan), plan.brief && (step?.guide || !request || request.includes("[…]")) ? "Shared scope: " + line(plan.brief, 600) :
+      scope ? (request ? "Earlier request: " : "Scope: ") + line(scope, 440) : "",
     acceptance ? "Acceptance: " + acceptance + more : "",
     step?.progress ? "Unfinished: " + line(step.progress, 165) : "",
     decisionNotes(plan.decisions, scope + " " + step?.header),
     ...recent.map(s => `Handoff ${s.id}: ${line(s.progress!, 175)}`),
     facts.length ? "Relevant facts: " + facts.join(" | ") : "",
-  ], 1200);
+  ], 1200 + (step?.guide ? guideLimit + 60 : 0) + Math.max(0, Math.min(600, plan.brief?.length || 0) - 440));
 }
 
 // Planning can inspect the repository. Never expose a shell, mutating LSP

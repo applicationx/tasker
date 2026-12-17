@@ -1,6 +1,6 @@
 import { byContent, byId, head, outstanding, type Match } from "./git.ts";
 import { pages } from "./run-tree.ts";
-import { current, finished, line, sensitive, type Board, type Decision, type Plan, type Step, type Story } from "./tasker.ts";
+import { checkLimit, guideLimit, current, finished, line, sensitive, type Board, type Decision, type Plan, type Step, type Story } from "./tasker.ts";
 
 // Summaries are rendered directly to the user on request. No model or remote
 // service is involved. Keep commit bodies, paths outside the step and diffs out.
@@ -51,7 +51,8 @@ export async function summarize(b: Board, value: string) {
       const wait = t.blocked_by.length ? " · väntar på " + t.blocked_by.join(", ") : "";
       const who = t.assignee && !state?.terminal ? " · " + line(t.assignee, 45) : "";
       lines.push(`${symbol} ${t.id}  ${line(t.header)}${wait}${who}`);
-      if (t.expectation) lines.push("   Kontroll · " + line(t.expectation, 200));
+      if (t.guide) lines.push("   Genomförande · " + line(t.guide, guideLimit));
+      if (t.expectation) lines.push("   Kontroll · " + line(t.expectation, checkLimit));
       if (t.progress) lines.push("   " + line(t.progress, 420));
     }
     const next = current(p) || p.items.find(t => !p.workflow.states[t.state]?.terminal && !t.blocked_by.length);

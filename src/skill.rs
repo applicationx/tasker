@@ -134,6 +134,7 @@ pub fn pi_command(command: &PiCommand) -> Result<Value> {
         "profile.ts",
         "research.ts",
         "planning.ts",
+        "models.ts",
         "scope.ts",
         "session.ts",
         "tool.ts",
