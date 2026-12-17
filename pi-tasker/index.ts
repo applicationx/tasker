@@ -128,7 +128,11 @@ export default function tasker(pi: ExtensionAPI) {
   });
   pi.on("tool_call", event => {
     const s = session;
-    if (!s?.working || !s.story || s.mode !== "plan" || s.plan || tracker(event.toolName)) return;
+    if (!s?.working || tracker(event.toolName)) return;
+    if (s.plan?.active && !current(s.plan) && ["write", "edit", "bash"].includes(event.toolName)) {
+      return { block: true, reason: status(s.plan) };
+    }
+    if (!s.story || s.mode !== "plan" || s.plan) return;
     // The chosen story is already available. Start with one reproducible plan
     // before invoking a shell or creating files for that story.
     if (["bash", "edit", "write"].includes(event.toolName)) {

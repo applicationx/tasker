@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -29,7 +29,7 @@ export type Summary = {
   closed: number; facts: number; stories: string[];
 };
 export type Plan = Summary & {
-  brief?: string; workflow: Workflow; items: Step[]; references: RecordRef[]; decisions: Decision[];
+  actor?: string; brief?: string; workflow: Workflow; items: Step[]; references: RecordRef[]; decisions: Decision[];
 };
 
 const run = promisify(execFile);
@@ -70,6 +70,23 @@ export function workspace(cwd: string) {
   }
 }
 
+function digest(key: string) {
+  return createHash("sha256").update(key).digest("hex").slice(0, 8).toUpperCase();
+}
+
+// Keep the main checkout's existing identity. A linked checkout has a .git
+// file. Let Git resolve its common directory, including relative gitdirs.
+// A submodule has its own gitdir and must not share the parent board.
+export async function sharedWorkspace(key: string) {
+  const marker = join(key, ".git");
+  if (!existsSync(marker) || !statSync(marker).isFile()) return key;
+  const { stdout } = await run("git", ["-C", key, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
+    { windowsHide: true, timeout: 5000, encoding: "utf8" });
+  const [own, common] = stdout.trim().split(/\r?\n/).map(canonical);
+  if (!common || own === common) return key;
+  return basename(common) === ".git" ? dirname(common) : common;
+}
+
 function sameTitle(a: string, b: string) {
   return a.toLowerCase().trim() === b.toLowerCase().trim();
 }
@@ -79,7 +96,7 @@ function active(plan: Plan, step: Step) {
 }
 
 export function current(plan?: Plan) {
-  return plan?.items.find(s => active(plan, s) && s.assignee === actor);
+  return plan?.items.find(s => active(plan, s) && s.assignee === (plan.actor || actor));
 }
 
 export function finished(plan: Summary) {
@@ -95,6 +112,8 @@ export class Board {
   prefix = "";
   path = "";
   private desired?: string;
+  private identity = actor;
+  private projectKey = "";
 
   constructor(cwd: string) {
     this.cwd = cwd;
@@ -127,9 +146,13 @@ export class Board {
     if (this.path) return true;
     if (!this.root) {
       const config = await this.invoke<{ projects_root: string; root_source: string }>(["config", "show"]);
+      // Only a global/shared root needs a common identity. A versioned
+      // .tasker board belongs to the checkout and travels with its files.
+      this.projectKey = config.root_source === "workspace" ? this.key : await sharedWorkspace(this.key);
+      if (this.projectKey !== this.key) this.identity = actor + "-" + digest(this.key).toLowerCase();
       this.root = resolve(this.cwd, config.projects_root);
       const scoped = process.env.TASKER_PROJECT?.trim();
-      const hash = createHash("sha256").update(this.key).digest("hex").slice(0, 8).toUpperCase();
+      const hash = digest(this.projectKey);
       this.desired = scoped || (config.root_source === "workspace" ? undefined : "P" + hash);
       this.prefix = "P" + hash;
     }
@@ -150,9 +173,9 @@ export class Board {
     }
     if (!row && !write) return false;
     if (!row) {
-      const name = "Pi " + line(basename(this.key) || "workspace", 46) + " " + this.prefix;
+      const name = "Pi " + line(basename(this.projectKey) || "workspace", 46) + " " + this.prefix;
       try {
-        row = await this.invoke<Project>(["--root", this.root, "create", "project", name, "--prefix", this.prefix, "--actor", actor]);
+        row = await this.invoke<Project>(["--root", this.root, "create", "project", name, "--prefix", this.prefix, "--actor", this.identity]);
       } catch (e) {
         row = (await projects()).find(p => p.prefix === this.prefix);
         if (!row) throw e;
@@ -165,7 +188,7 @@ export class Board {
 
   private call<T>(args: string[], signal?: AbortSignal) {
     if (!this.path) throw new Error("No board selected.");
-    return this.invoke<T>(["--root", this.root, "-p", this.path, "--actor", actor, ...args], signal);
+    return this.invoke<T>(["--root", this.root, "-p", this.path, "--actor", this.identity, ...args], signal);
   }
 
   id(id: string, marker = "") {
@@ -183,8 +206,9 @@ export class Board {
       "--limit", String(limit), "--offset", String(offset)]);
   }
 
-  show(id: string) {
-    return this.call<Plan>(["changeset", "show", this.id(id, "R")]);
+  async show(id: string) {
+    const plan = await this.call<Plan>(["changeset", "show", this.id(id, "R")]);
+    return { ...plan, actor: this.identity };
   }
 
   async story(id: string) {
@@ -231,6 +255,9 @@ export class Board {
       (parent ? p.stories.includes(parent) : !p.stories.length));
     if (prior) {
       const match = await this.show(prior.id);
+      if (match.items.some(t => active(match, t) && t.assignee !== this.identity)) {
+        throw new Error("Another worker owns the active step. Choose a separate scope.");
+      }
       if (match.items.length === labels.length && match.items.every((t, i) => sameTitle(t.header, labels[i])) &&
           (match.brief || "") === (brief || "")) return match;
       throw new Error("An open changeset has this title with a different scope. Use a more specific title or ask to resume it.");
@@ -243,8 +270,8 @@ export class Board {
       let story = await this.story(parent);
       const project = await this.call<{ workflow: Workflow }>(["get", "project", this.path]);
       if (project.workflow.states[story.state]?.terminal) throw new Error("Story closed. Reopen it explicitly first.");
-      if (story.state !== project.workflow.claim_state || story.assignee !== actor) {
-        story = await this.call<Story>(["claim", story.id, "--as", actor, "--if-revision", String(story.revision)], signal);
+      if (story.state !== project.workflow.claim_state || story.assignee !== this.identity) {
+        story = await this.call<Story>(["claim", story.id, "--as", this.identity, "--if-revision", String(story.revision)], signal);
       }
       args.push("--story", story.id, "--if-revision", String(story.revision));
     }
@@ -257,14 +284,15 @@ export class Board {
     const pinned = current(plan);
     if (pinned && (!id || id === pinned.id)) return plan;
     if (pinned) throw new Error("Finish the current task before starting another.");
+    if (!id && plan.items.some(t => active(plan, t) && t.assignee !== this.identity)) return plan;
     const next = plan.items.find(s => (!id || s.id === id) && !s.blocked_by.length &&
-      !plan.workflow.states[s.state]?.terminal && (!s.assignee || s.assignee === actor) &&
+      !plan.workflow.states[s.state]?.terminal && (!s.assignee || s.assignee === this.identity) &&
       plan.workflow.transitions[s.state]?.includes(plan.workflow.claim_state));
     if (!next) {
       if (id) throw new Error("Task unavailable, assigned or blocked.");
       return plan;
     }
-    await this.call(["claim", next.id, "--as", actor, "--if-revision", String(next.revision)], signal);
+    await this.call(["claim", next.id, "--as", this.identity, "--if-revision", String(next.revision)], signal);
     return this.show(plan.id);
   }
 

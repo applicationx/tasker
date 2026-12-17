@@ -90,7 +90,8 @@ export function status(plan: Plan) {
   if (step) return `Current id="${step.id}" · ${line(step.header)} (${plan.done}/${plan.total} done)`;
   if (finished(plan)) return result + " Tracking finished. Report verification and gaps to the user. No further Tasker calls." + (plan.closed ? ` ${plan.closed} closed without completion.` : "") +
     (plan.stories.length ? " User acceptance pending. Never report the story as accepted." : "");
-  return result + " No active step. Check status and blockers.";
+  if (plan.active) return result + " Another worker owns the active step. Stop and report the conflict.";
+  return result + " No active step. Check dependencies or use start.";
 }
 
 // Pi alone owns user text. Only a short local excerpt can cross an explicit

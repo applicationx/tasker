@@ -194,3 +194,17 @@ test("excess Strata Qwen planner text cannot bury the request or alter mixed too
   assert.equal(focusedMessages([request,{...model,content:[large,plan,{type:"toolCall",name:"read",id:"r"}]},reply],""),undefined);
   assert.equal(focusedMessages([request,model],""),undefined);
 });
+
+test("a shared board keeps another worker's active step when selecting a plan",async t => {
+  const {cwd,cli} = scratch(t);
+  const local = new Board(cwd);
+  await local.open(true);
+  const plan = await local.plan("One deliverable",["Part 1","Part 2"],[]);
+  cli("claim",plan.items[0].id,"--as","pi-agent-other");
+  const shared = await local.show(plan.id);
+  assert.equal(current(shared),undefined);
+  assert.equal(current(await local.start(shared)),undefined);
+  await assert.rejects(local.plan("One deliverable",["Part 1","Part 2"],[]),/Another worker/);
+  await assert.rejects(local.progress(shared,plan.items[0].id,"Cannot overwrite another claim",true));
+  assert.ok(!(await local.show(plan.id)).items[1].assignee);
+});
