@@ -4,33 +4,35 @@ import { isAbsolute, join, relative, resolve as absolute } from "node:path";
 import { randomUUID } from "node:crypto";
 import { profile } from "./profile.ts";
 
-type Kind = "plan" | "breakdown";
+type Kind = "plan" | "breakdown" | "code";
+type Job = "planning" | "coding";
 type Settings = Partial<Record<Kind, string>>;
 type Level = ReturnType<ExtensionAPI["getThinkingLevel"]>;
 type Route = { model: NonNullable<ExtensionContext["model"]>; thinkingLevel: Level };
 const levels: Level[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const provider = "tasker";
-const id = "planning";
+type SupportedLevels = (model: Route["model"]) => readonly Level[];
 const marker = "tasker.return-model";
-const usage = "/tasker model [both|plan|breakdown] provider/id [high]  ·  /tasker model reset";
+const usage = "/tasker model plan|breakdown|both|code provider/id|current [high]  ·  /tasker model [roll] reset";
 
 function parse(value: string) {
-  const match = /^([a-z0-9._-]+)\/([a-z0-9._:/+-]+):([a-z]+)$/i.exec(value);
+  const match = /^(?:([a-z0-9._-]+)\/([a-z0-9._:/+-]+)|current):([a-z]+)$/i.exec(value);
   if (!match || !levels.includes(match[3] as Level)) throw new Error(usage);
   return { provider: match[1], id: match[2], thinkingLevel: match[3] as Level };
 }
 
-function resolve(ctx: ExtensionContext, value: string): Route {
+function resolve(ctx: ExtensionContext, value: string, supported: SupportedLevels): Route {
   const choice = parse(value);
-  const model = ctx.modelRegistry.find(choice.provider, choice.id);
+  const model = choice.provider ? ctx.modelRegistry.find(choice.provider, choice.id) : ctx.model;
   if (!model || model.api === "pi-virtual" || !ctx.modelRegistry.hasConfiguredAuth(model)) {
-    throw new Error("Planeringsmodellen saknas eller kräver inloggning. Kontrollera /model och /login eller använd --current.");
+    throw new Error("Modellen saknas eller kräver inloggning. Kontrollera /model och /login eller använd --current.");
   }
   if (model.provider === "openai-codex" && !ctx.modelRegistry.isUsingOAuth(model)) {
     throw new Error("För abonnemanget krävs /login openai-codex. Ingen automatisk övergång till API-debitering.");
   }
-  if (model.thinkingLevelMap?.[choice.thinkingLevel] === null || (!model.reasoning && choice.thinkingLevel !== "off")) {
-    throw new Error("Modellen stöder inte den valda resonemangsnivån.");
+  const allowed = supported(model);
+  if (!allowed.includes(choice.thinkingLevel)) {
+    throw new Error("Välj en tänknivå som modellen stöder · " + allowed.join(", "));
   }
   return { model, thinkingLevel: choice.thinkingLevel };
 }
@@ -57,10 +59,13 @@ export class Planner {
   private readonly dir: string;
   private readonly file: string;
   private readonly pi: ExtensionAPI;
-  private active?: { previous: Route; target: Route; since: number };
+  private readonly supported: SupportedLevels;
+  private active?: { previous: Route; target: Route; id: Job; since?: number };
+  private detailed = false;
   private readonly plannerCalls = new Set<string>();
 
-  constructor(pi: ExtensionAPI, dir: string) {
+  constructor(pi: ExtensionAPI, dir: string, supported: SupportedLevels) {
+    this.supported = supported;
     this.pi = pi;
     this.dir = dir;
     this.file = join(dir, "tasker-models.json");
@@ -71,7 +76,7 @@ export class Planner {
       const value = JSON.parse(readFileSync(this.file, "utf8").replace(/^\uFEFF/, ""));
       if (!value || Array.isArray(value) || typeof value !== "object") throw new Error();
       for (const [k, v] of Object.entries(value)) {
-        if ((k !== "plan" && k !== "breakdown") || typeof v !== "string") throw new Error();
+        if (!["plan", "breakdown", "code"].includes(k) || typeof v !== "string") throw new Error();
         parse(v);
       }
       return value;
@@ -83,7 +88,7 @@ export class Planner {
 
   choose(ctx: ExtensionContext, kind: Kind) {
     const value = this.read()[kind];
-    if (value) resolve(ctx, value);
+    if (value) resolve(ctx, value, this.supported);
     return value;
   }
 
@@ -92,44 +97,59 @@ export class Planner {
     const [kind, name, level, extra] = args.trim().split(/\s+/);
     const cfg = kind === "reset" ? {} as Settings : this.read();
     if (kind && kind !== "show") {
-      if (extra || (kind === "reset" ? name : !["plan", "breakdown", "both"].includes(kind) || !name)) throw new Error(usage);
+      if (extra || (kind === "reset" ? name : !["plan", "breakdown", "both", "code"].includes(kind) || !name)) throw new Error(usage);
       if (kind !== "reset") {
         const value = name === "reset" ? undefined : name + ":" + (level || "high");
-        if (value) resolve(ctx, value);
+        if (value) resolve(ctx, value, this.supported);
         else if (level) throw new Error(usage);
-        for (const key of ["plan", "breakdown"] as const) {
-          if (kind === "both" || kind === key) cfg[key] = value;
-        }
+        if (kind === "both") {
+          cfg.plan = cfg.breakdown = value;
+        } else cfg[kind as Kind] = value;
       }
       mkdirSync(this.dir, { recursive: true });
       const tmp = this.file + "." + randomUUID();
       writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", { flag: "wx", mode: 0o600 });
       renameSync(tmp, this.file);
     } else if (name) throw new Error(usage);
-    ctx.ui.notify(["Planering · " + (cfg.plan || "vald Pi-modell"), "Nedbrytning · " + (cfg.breakdown || "vald Pi-modell"),
-      "Kodning · " + (ctx.model ? ctx.model.provider + "/" + ctx.model.id : "vald Pi-modell"),
-      usage, "En gång med aktuell modell · /tasker plan --current <mål> eller /tasker breakdown --current <mål>"].join("\n"), "info");
+    const current = ctx.model ? ctx.model.provider + "/" + ctx.model.id : "vald Pi-modell";
+    const label = (setting?: string) => setting?.replace(/^current:/, current + ":") ||
+      current + ":" + this.pi.getThinkingLevel() + " (Pi)";
+    ctx.ui.notify(["Planering · " + label(cfg.plan), "Nedbrytning · " + label(cfg.breakdown),
+      "Kodning · " + label(cfg.code), usage,
+      "both ändrar bara plan och breakdown. --current använder Pi:s val för ett kommando."].join("\n"), "info");
   }
 
   get running() { return !!this.active; }
-  get forQwen() { return !!this.active && profile(this.active.previous.model.id) === "qwen4"; }
+  get planning() { return this.active?.id === "planning"; }
+  get forQwen() { return this.detailed; }
+  get modelId() { return this.active?.target.model.id; }
 
-  // Register only for this run. Compactions and other direct calls must never
-  // send the unrelated conversation to a separately configured planner.
-  async start(ctx: ExtensionContext, value: string, since: number) {
+  // A plan should match the worker, even if the selected Pi model is the
+  // planner. A current-model plan keeps the original light prompt by default.
+  prepare(ctx: ExtensionContext, delegated: boolean) {
+    const code = this.read().code;
+    const workerId = code ? parse(code).id : undefined;
+    this.detailed = (delegated || !!workerId) && profile(workerId || ctx.model?.id) === "qwen4";
+  }
+
+  // Temporary only. Direct calls such as compaction stay on the original
+  // model. Use distinct IDs so the history filter never strips coding tools.
+  async start(ctx: ExtensionContext, value: string, since: number, id: Job = "planning") {
     const previous = ctx.model;
     if (!previous || this.active || previous.provider === provider) throw new Error("Välj kodmodell med /model först.");
-    const target = resolve(ctx, value);
-    if (ctx.modelRegistry.find(provider, id)) throw new Error("Modellnamnet tasker/planning används redan.");
+    const target = resolve(ctx, value, this.supported);
+    if (id === "planning") this.prepare(ctx, true);
+    if (ctx.modelRegistry.find(provider, id)) throw new Error("Modellnamnet tasker/" + id + " används redan.");
     const base = { model: previous, thinkingLevel: this.pi.getThinkingLevel() };
-    const state = { previous: base, target, since };
+    const separate = previous.provider !== target.model.provider || previous.id !== target.model.id;
+    const state = { previous: base, target, id, since: id === "planning" || separate ? since : undefined };
     this.active = state;
     try {
       this.pi.registerVirtualModel({
         provider, id, name: "Tasker · " + target.model.id, thinkingLevels: levels,
         contextWindow: target.model.contextWindow, maxTokens: target.model.maxTokens,
         route: request => {
-          if (this.active !== state) throw new Error("Planeringen är avslutad.");
+          if (this.active !== state) throw new Error("Modellbytet är avslutat.");
           if (request.reason === "direct") return base;
           return target;
         },
@@ -137,7 +157,7 @@ export class Planner {
       const router = ctx.modelRegistry.find(provider, id);
       if (router?.api !== "pi-virtual") throw new Error("Pi saknar stöd för tillfällig modellstyrning.");
       this.pi.appendEntry(marker, { provider: previous.provider, id: previous.id, level: base.thinkingLevel });
-      if (!await this.pi.setModel(router)) throw new Error("Pi kunde inte växla till planeringsmodellen.");
+      if (!await this.pi.setModel(router)) throw new Error("Pi kunde inte byta modell.");
       this.pi.setThinkingLevel(target.thinkingLevel);
       if (ctx.hasUI) ctx.ui.notify("Tasker · " + value + " → " + previous.id, "info");
     } catch (e) {
@@ -152,7 +172,7 @@ export class Planner {
     this.plannerCalls.clear();
     let planning = false;
     for (const e of ctx.sessionManager.getBranch()) {
-      if (e.type === "model_change") planning = e.provider === provider && e.modelId === id;
+      if (e.type === "model_change") planning = e.provider === provider && e.modelId === "planning";
       if (!planning || e.type !== "message") continue;
       const m = e.message;
       if (m.role === "assistant") {
@@ -164,7 +184,7 @@ export class Planner {
   }
 
   window(messages: ContextEvent["messages"]) {
-    if (this.active) {
+    if (this.active?.since !== undefined) {
       const since = this.active.since;
       const start = messages.findIndex(m => m.role === "user" && m.timestamp >= since);
       return start < 0 ? [] : messages.slice(start);
@@ -196,12 +216,12 @@ export class Planner {
     if (!state) return;
     this.active = undefined;
     try {
-      if (ctx.model?.provider === provider && ctx.model.id === id) {
+      if (ctx.model?.provider === provider && ctx.model.id === state.id) {
         if (!await this.pi.setModel(state.previous.model)) throw new Error("Välj kodmodell med /model innan du fortsätter.");
         this.pi.setThinkingLevel(state.previous.thinkingLevel);
       }
     } finally {
-      this.pi.unregisterVirtualModel(provider, id);
+      this.pi.unregisterVirtualModel(provider, state.id);
       this.indexCalls(ctx);
     }
   }
@@ -211,7 +231,7 @@ export class Planner {
     this.indexCalls(ctx);
     const branch = ctx.sessionManager.getBranch();
     const last = branch.findLast(e => e.type === "model_change");
-    if (last?.type !== "model_change" || last.provider !== provider || last.modelId !== id) return;
+    if (last?.type !== "model_change" || last.provider !== provider || !["planning", "coding"].includes(last.modelId)) return;
     const source = branch.findLast(e => e.type === "custom" && e.customType === marker);
     const saved = source?.type === "custom" ? source.data as { provider: string; id: string; level: Level } : undefined;
     const original = saved && ctx.modelRegistry.find(saved.provider, saved.id);

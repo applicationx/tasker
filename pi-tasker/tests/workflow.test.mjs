@@ -630,7 +630,7 @@ test("planner routing isolates history, applies high on continuations and restor
     appendEntry:(customType,data)=>branch.push({type:"custom",customType,data}),
     setModel:async m=>{ctx.model=m;branch.push({type:"model_change",provider:m.provider,modelId:m.id});return true;},
   };
-  const planner=new Planner(pi,temp);
+  const planner=new Planner(pi,temp,()=>["low","medium","high"]);
   assert.equal(planner.choose(ctx,"plan"),undefined);
   planner.configure(ctx,"both openai-codex/expert high");
   assert.equal(planner.choose(ctx,"breakdown"),"openai-codex/expert:high");
@@ -655,7 +655,7 @@ test("planner routing isolates history, applies high on continuations and restor
   assert.equal(planner.window(history),history);
   assert.throws(()=>router.route({reason:"user"}));
   ctx.model=expert;level="high";
-  await new Planner(pi,temp).recover({...ctx,sessionManager:{getBranch:()=>crash}});
+  await new Planner(pi,temp,()=>["low","medium","high"]).recover({...ctx,sessionManager:{getBranch:()=>crash}});
   assert.equal(ctx.model,local);assert.equal(level,"low");
   planner.configure(ctx,"breakdown reset");
   assert.equal(planner.choose(ctx,"breakdown"),undefined);
@@ -674,22 +674,24 @@ test("delegated reads stay in the project and direct credential paths are blocke
   }
 });
 
-test("only explicit planning uses overrides and --current keeps a whole discussion on Pi's selection",async t=>{
+test("only explicit commands use role overrides and --current keeps Pi's selection",async t=>{
   const {cwd}=scratch(t);
   const sent=[],selected=[];
   const ctx={cwd,isIdle:()=>true};
-  const s={enabled:true,pi:{sendUserMessage:text=>sent.push(text)},planner:{choose:(_,kind)=>{selected.push(kind);return "p/expert:high";}},
+  const s={enabled:true,pi:{sendUserMessage:text=>sent.push(text)},planner:{choose:(_,kind)=>{selected.push(kind);return kind==="code"?"p/worker:low":"p/expert:high";}},
     draw(){},save(){},select(){}};
   await command(s,ctx,"breakdown Skriv test");
   assert.equal(s.request.override,"p/expert:high");
   await command(s,ctx,"breakdown --current Skriv test");
   assert.equal(s.request.override,undefined);
   await command(s,ctx,"implement Gör klart");
+  assert.equal(s.request.override,"p/worker:low");
+  await command(s,ctx,"implement --current Kör lokalt");
   assert.equal(s.request.override,undefined);
   await command(s,ctx,"plan --current Besluta");
   assert.equal(s.dialog.override,undefined);
-  assert.deepEqual(sent,["Skriv test","Skriv test","Gör klart","Besluta"]);
-  assert.deepEqual(selected,["breakdown"]);
+  assert.deepEqual(sent,["Skriv test","Skriv test","Gör klart","Kör lokalt","Besluta"]);
+  assert.deepEqual(selected,["breakdown","code"]);
 });
 
 test("complete shared brief survives a new session and guidance is limited to the active step",async t=>{
@@ -712,7 +714,7 @@ test("complete shared brief survives a new session and guidance is limited to th
 });
 
 test("a resumed branch keeps planner dialogue but excludes planner tools and preserves unrelated tool pairs",async()=>{
-  const planner=new Planner({},tmpdir());
+  const planner=new Planner({},tmpdir(),()=>[]);
   const selection=provider=>({type:"model_change",provider,modelId:provider==="tasker"?"planning":"worker"});
   const user={role:"user",timestamp:1,content:"Original goal"};
   const doc={role:"assistant",timestamp:2,content:[{type:"text",text:"A question?"},{type:"toolCall",id:"same",name:"read"}]};
@@ -730,4 +732,64 @@ test("a resumed branch keeps planner dialogue but excludes planner tools and pre
   assert.equal(messages.length,6);
   await planner.recover({sessionManager:{getBranch:()=>[selection("strata"),...messages.map(entry)]}});
   assert.equal(planner.window(messages),messages);
+});
+
+test("independent coding role, worker-aware planning, context boundaries and effort-only overrides",async t=>{
+  const {temp}=scratch(t);
+  const local={provider:"strata",id:"qwen4-35b",reasoning:true};
+  const expert={provider:"openai-codex",id:"expert",reasoning:true};
+  const notes=[], branch=[];
+  let router, virtual, level="low";
+  const ctx={
+    isIdle:()=>true, model:expert, hasUI:true, ui:{notify:m=>notes.push(m)},
+    sessionManager:{getBranch:()=>branch},
+    modelRegistry:{
+      find:(p,id)=>[local,expert,virtual].find(m=>m?.provider===p && m.id===id),
+      hasConfiguredAuth:()=>true, isUsingOAuth:()=>true,
+    }
+  };
+  const pi={
+    getThinkingLevel:()=>level, setThinkingLevel:l=>{level=l;},
+    registerVirtualModel:r=>{router=r;virtual={...r,api:"pi-virtual"};},
+    unregisterVirtualModel:()=>{virtual=undefined;},
+    appendEntry:(customType,data)=>branch.push({type:"custom",customType,data}),
+    setModel:async m=>{ctx.model=m;branch.push({type:"model_change",provider:m.provider,modelId:m.id});return true;},
+  };
+  const planner=new Planner(pi,temp,()=>["off","low","medium","high"]);
+  assert.equal(planner.choose(ctx,"code"),undefined);
+  planner.configure(ctx,"code strata/qwen4-35b medium");
+  planner.configure(ctx,"both current high");
+  assert.equal(planner.choose(ctx,"code"),"strata/qwen4-35b:medium");
+  assert.throws(()=>planner.configure(ctx,"code current xhigh"),/medium/);
+  assert.throws(()=>planner.configure(ctx,"code reset medium"));
+  assert.match(notes.at(-1),/Kodning · strata\/qwen4-35b:medium/);
+  await planner.start(ctx,planner.choose(ctx,"plan"),3);
+  assert.equal(planner.forQwen,true);
+  assert.equal(planner.planning,true);
+  await planner.restore(ctx);
+  const history=[{role:"user",timestamp:1},{role:"user",timestamp:3}];
+  await planner.start(ctx,planner.choose(ctx,"code"),3,"coding");
+  assert.equal(router.id,"coding");
+  assert.equal(planner.planning,false);
+  assert.equal(planner.modelId,local.id);
+  for(const reason of ["user","continuation","retry"]) assert.deepEqual(router.route({reason}),{model:local,thinkingLevel:"medium"});
+  assert.deepEqual(router.route({reason:"direct"}),{model:expert,thinkingLevel:"low"});
+  assert.deepEqual(planner.window(history),history.slice(1));
+  const result={role:"toolResult",timestamp:5,toolCallId:"code"};
+  branch.push({type:"message",message:result});
+  await planner.restore(ctx);
+  assert.equal(ctx.model,expert);
+  assert.equal(level,"low");
+  assert.deepEqual(planner.window([...history,result]),[...history,result]);
+  planner.configure(ctx,"code current high");
+  await planner.start(ctx,planner.choose(ctx,"code"),3,"coding");
+  assert.deepEqual(planner.window(history),history);
+  assert.equal(level,"high");
+  await planner.restore(ctx);
+  assert.equal(level,"low");
+  planner.configure(ctx,"code reset");
+  assert.equal(planner.choose(ctx,"code"),undefined);
+  assert.equal(planner.choose(ctx,"breakdown"),"current:high");
+  planner.prepare(ctx,false);
+  assert.equal(planner.forQwen,false);
 });

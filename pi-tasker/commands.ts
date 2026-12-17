@@ -24,7 +24,7 @@ const options = {
   accept: "Granska och godkänn ett beslut",
   compact: "Minimera listan",
   hide: "Dölj listan",
-  model: "Visa eller välj modell för plan och breakdown",
+  model: "Visa eller välj modell och tänknivå för planering och kodning",
   web: "Öppna Tasker i webbläsaren",
   off: "Pausa Tasker i sessionen",
   on: "Aktivera Tasker i sessionen",
@@ -67,7 +67,9 @@ const help = [
   "  /tasker accept <besluts-id>  ·  granska och godkänn",
   "Visa",
   "  /tasker show  ·  /tasker compact  ·  /tasker hide  ·  /tasker web",
-  "  /tasker model  ·  visa eller ändra planeringsmodeller",
+  "  /tasker model  ·  visa modeller och tänknivå",
+  "  /tasker model plan|breakdown|both|code <provider/id|current> [high]",
+  "  /tasker model code reset  ·  använd Pi:s val vid kodning",
   "  /tasker off  ·  /tasker on  ·  /tasker help",
 ].join("\n");
 
@@ -107,7 +109,16 @@ function inspect(ctx: ExtensionCommandContext, plan: Plan) {
 export async function command(s: Session, ctx: ExtensionCommandContext, args: string) {
   const [first, ...rest] = args.trim().split(/\s+/);
   let op = first;
-  const value = args.trim().slice(op.length).trim();
+  let value = args.trim().slice(op.length).trim();
+  const once = ["breakdown", "implement", "run", "start"].includes(op) && rest[0] === "--current";
+  if (once) {
+    value = value.slice("--current".length).trim();
+    rest.shift();
+  }
+  const route = (role: "breakdown" | "code") => {
+    const override = !once && s.planner?.choose(ctx, role);
+    return override ? { override } : {};
+  };
   const b = s.board;
   if (!op) {
     const rows = completions("", s.dialog) || [];
@@ -134,12 +145,9 @@ export async function command(s: Session, ctx: ExtensionCommandContext, args: st
   }
   if ((op === "implement" || op === "stories" || op === "breakdown") && value) {
     if (!ctx.isIdle()) throw new Error("Vänta tills Pi är klar med nuvarande steg.");
-    const once = op === "breakdown" && /^--current(?:\s|$)/.test(value);
-    const prompt = once ? value.slice(9).trim() : value;
-    if (!prompt) throw new Error("/tasker breakdown [--current] <mål>");
-    const override = op === "breakdown" && !once ? s.planner?.choose(ctx, op) : undefined;
-    s.request = { mode: op === "implement" ? "plan" : op, ...(override ? { override } : {}) };
-    s.pi.sendUserMessage(op === "stories" ? "Planera user stories i backloggen. " + prompt : prompt);
+    const selected = op === "stories" ? {} : route(op === "breakdown" ? "breakdown" : "code");
+    s.request = { mode: op === "implement" ? "plan" : op, ...selected };
+    s.pi.sendUserMessage(op === "stories" ? "Planera user stories i backloggen. " + value : value);
     return;
   }
   if (op === "implement" || op === "breakdown") return ctx.ui.notify(help, "info");
@@ -160,16 +168,17 @@ export async function command(s: Session, ctx: ExtensionCommandContext, args: st
     if (!ctx.isIdle()) throw new Error("Vänta tills Pi är klar med nuvarande steg.");
     const choice = value ? { plan: value } : await s.pick(ctx);
     if (!choice) return;
-    if ("story" in choice) return command(s, ctx, "start " + choice.story);
+    if ("story" in choice) return command(s, ctx, (once ? "start --current " : "start ") + choice.story);
     const plan = await b.show(choice.plan);
     if (finished(plan)) throw new Error("Planen är redan avslutad.");
     const next = available(plan, choice.step);
     if (!next || (choice.revision !== undefined && next.revision !== choice.revision)) {
       throw new Error("Steget är ändrat, tilldelat eller blockerat. Kontrollera /tasker run igen.");
     }
+    const selected = route("code");
     s.select(ctx, plan);
     s.restored = true;
-    s.request = { mode: "continue", only: choice.step, revision: choice.revision };
+    s.request = { mode: "continue", only: choice.step, revision: choice.revision, ...selected };
     s.pi.sendUserMessage(choice.step
       ? "Genomför och verifiera endast " + choice.step + " i " + plan.id + ". Stanna efter det steget."
       : "Genomför det valda uppdraget i den här projektmappen. Planen är laddad. Börja med det aktuella steget, verifiera det och anropa tasker done. Då får du nästa steg. Fortsätt tills hela uppdraget är verifierat.");
@@ -193,15 +202,16 @@ export async function command(s: Session, ctx: ExtensionCommandContext, args: st
       await paged(ctx, "Starta eller fortsätt en story", offset => b.stories(26, offset),
         t => `${t.id} · ${line(t.state)} · ${line(t.header)}`);
     if (!story) return;
+    const selected = route("code");
     const plans = await b.history(story.id);
     const ongoing = plans.find(p => !finished(p));
     if (ongoing && !rest[1]) {
       s.select(ctx, await b.show(ongoing.id));
       s.restored = true;
-      s.request = { mode: "continue", story: story.id };
+      s.request = { mode: "continue", story: story.id, ...selected };
       s.pi.sendUserMessage(`Fortsätt med ${story.id} i ${ongoing.id}.`);
     } else {
-      s.request = { mode: "plan", story: story.id, scope: rest.slice(1).join(" ") };
+      s.request = { mode: "plan", story: story.id, scope: rest.slice(1).join(" "), ...selected };
       s.pi.sendUserMessage(`Börja med story ${story.id}. Använd den bifogade storyn och skapa först planen med verktyget tasker (action=plan). Implementera och verifiera i den aktuella projektmappen. ${rest.slice(1).join(" ")}`.trim());
     }
     return;

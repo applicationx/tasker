@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Planner, projectRead } from "./models.ts";
 import { command, completions } from "./commands.ts";
@@ -18,7 +19,7 @@ function report(ctx: ExtensionContext, e: unknown) {
 export default function tasker(pi: ExtensionAPI) {
   if (process.env.PI_TASKER === "0") return;
   let session: Session | undefined;
-  const planner = new Planner(pi, getAgentDir());
+  const planner = new Planner(pi, getAgentDir(), getSupportedThinkingLevels);
   const permitted = (ctx: ExtensionContext) => ctx.isProjectTrusted() &&
     !process.argv.includes("--no-tools");
 
@@ -108,16 +109,17 @@ export default function tasker(pi: ExtensionAPI) {
       activate("off");
       return;
     }
-    const override = s.dialog?.override ?? (s.request?.mode === "breakdown" ? s.request.override : undefined);
-    if (override && event.messageType === "user") {
-      try {
-        await planner.start(ctx, override, s.dialog?.since ?? Date.now());
-      } catch (e) {
-        ctx.abort();
-        report(ctx, e);
-        s.request = undefined;
-        return;
-      }
+    const planning = !!s.dialog || s.request?.mode === "breakdown";
+    const override = s.dialog?.override ?? s.request?.override;
+    try {
+      if (override && event.messageType === "user") {
+        await planner.start(ctx, override, s.dialog?.since ?? Date.now(), planning ? "planning" : "coding");
+      } else if (planning) planner.prepare(ctx, false);
+    } catch (e) {
+      ctx.abort();
+      report(ctx, e);
+      s.request = undefined;
+      return;
     }
     if (s.dialog) {
       const d = s.dialog;
@@ -209,7 +211,7 @@ export default function tasker(pi: ExtensionAPI) {
       s.memory = memory;
       const check = s.mode === "plan" && (s.story || /spring boot|oauth|openid|\b(?:react|next[.]?js|angular|vue|svelte|vite|rust|jdk|typescript)\b|upgrade|uppgradera/i.test(event.prompt));
       const web = pi.getActiveTools().includes("web_read") && pi.getActiveTools().includes("web_search");
-      return { systemPrompt: [event.systemPrompt, instructions(s.mode, forced?.story, profile(ctx.model?.id), s.only),
+      return { systemPrompt: [event.systemPrompt, instructions(s.mode, forced?.story, profile(planner.modelId ?? ctx.model?.id), s.only),
         s.mode === "breakdown" ? delegation("breakdown", planner.forQwen) : "",
         check ? research(versions(ctx.cwd), web) : "",
         s.plan && /\b(?:commit|checka in)\b/i.test(event.prompt) ? "Only if the user requests a Git commit, include the applicable Tasker ID in a Tasker: trailer." : ""].filter(Boolean).join("\n") };
@@ -236,7 +238,7 @@ export default function tasker(pi: ExtensionAPI) {
   });
   pi.on("tool_call", event => {
     const s = session;
-    if (s && planner.running && inspection(event.toolName) && !projectRead(s.board.key, s.board.cwd, event.input)) {
+    if (s && planner.planning && inspection(event.toolName) && !projectRead(s.board.key, s.board.cwd, event.input)) {
       return { block: true, reason: "Planning can inspect ordinary files inside the current project only." };
     }
     if (s?.dialog) {
