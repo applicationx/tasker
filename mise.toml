@@ -18,6 +18,10 @@ description = "Run all validation"
 depends = ["fmt", "clippy", "test"]
 run = "cargo check --all-targets --all-features"
 
+[tasks.test-pi]
+description = "Test the Pi integration against an isolated Tasker CLI (Node 24+)"
+run = ["cargo build --locked", "node --test pi-tasker/tests/workflow.test.mjs"]
+
 [tasks.coverage]
 description = "Run tests and enforce at least 85% line coverage"
 run = "cargo llvm-cov --all-features --workspace --locked --fail-under-lines 85 --summary-only"

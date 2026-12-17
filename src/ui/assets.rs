@@ -36,6 +36,10 @@ pub fn get(path: &str) -> Option<Asset> {
             include_bytes!("assets/router.js").as_slice(),
             "text/javascript; charset=utf-8",
         ),
+        "/assets/views/changesets.js" => (
+            include_bytes!("assets/views/changesets.js").as_slice(),
+            "text/javascript; charset=utf-8",
+        ),
         "/assets/views/board.js" => (
             include_bytes!("assets/views/board.js").as_slice(),
             "text/javascript; charset=utf-8",

@@ -1490,6 +1490,17 @@ fn skill_is_embedded_and_installs_idempotently() {
     assert!(text.starts_with("---\nname: tasker\n"));
     assert_eq!(text, include_str!("../skills/tasker/SKILL.md"));
 
+    let pi = Command::new(bin())
+        .args(["skill", "install", "--agent", "pi", "--repo", "-o", "json"])
+        .env("TASKER_ROOT", temp.path())
+        .current_dir(temp.path())
+        .output()
+        .unwrap();
+    assert!(pi.status.success());
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join(".pi/skills/tasker/SKILL.md")).unwrap(),
+        include_str!("../skills/pi/tasker/SKILL.md")
+    );
     let dir = temp.path().join("skills");
     let dir_text = dir.to_string_lossy().to_string();
     let args = [
@@ -1509,4 +1520,472 @@ fn skill_is_embedded_and_installs_idempotently() {
     forced.insert(2, "--force");
     assert_eq!(ok(temp.path(), &forced)["replaced"], true);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn changeset_lifecycle_and_fact_visibility() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    create_project(root);
+    for args in [
+        vec!["--step", "API", "--after", "1:2"],
+        vec!["--step", "Storage", "--step", "  "],
+    ] {
+        let mut command = vec!["changeset", "create", "Bad", "-p", "DEM", "-o", "json"];
+        command.extend(args);
+        assert_eq!(run(root, &command).status.code(), Some(2));
+    }
+    assert_eq!(
+        ok(root, &["list", "tasks", "-p", "DEM", "-o", "json"]),
+        serde_json::json!([])
+    );
+    let created = ok(
+        root,
+        &[
+            "changeset",
+            "create",
+            "Order API",
+            "--brief",
+            "Return orders newest first",
+            "-p",
+            "DEM",
+            "--step",
+            "Storage",
+            "--step",
+            "HTTP",
+            "--after",
+            "2:1",
+            "-o",
+            "json",
+        ],
+    );
+    assert_eq!(created["id"], "DEM-R1");
+    assert_eq!(created["tasks"][1]["id"], "DEM-2");
+    let show = || ok(root, &["changeset", "show", "DEM-R1", "-o", "json"]);
+    assert_eq!(show()["brief"], "Return orders newest first");
+    assert_eq!(show()["items"][1]["blocked_by"][0], "DEM-1");
+    ok(root, &["claim", "DEM-1", "--as", "worker", "-o", "json"]);
+    assert_eq!(show()["active"], 1);
+    ok(
+        root,
+        &[
+            "context",
+            "add",
+            "DEM-1",
+            "Storage test passed",
+            "--kind",
+            "progress",
+            "-o",
+            "json",
+        ],
+    );
+    ok(root, &["transition", "DEM-1", "done", "-o", "json"]);
+    ok(
+        root,
+        &[
+            "create",
+            "resource",
+            "Återanvänd PostgreSQL",
+            "-p",
+            "DEM",
+            "--kind",
+            "reference",
+            "--tag",
+            "fact",
+            "--tag",
+            "cs-dem-r1",
+            "--status",
+            "active",
+            "-o",
+            "json",
+        ],
+    );
+    ok(
+        root,
+        &[
+            "create",
+            "resource",
+            "Private draft",
+            "-p",
+            "DEM",
+            "--kind",
+            "reference",
+            "--tag",
+            "fact",
+            "-o",
+            "json",
+        ],
+    );
+    ok(
+        root,
+        &[
+            "create",
+            "task",
+            "Manual addition",
+            "-p",
+            "DEM",
+            "--context-ref",
+            "DEM-R1:implements",
+            "-o",
+            "json",
+        ],
+    );
+    ok(
+        root,
+        &[
+            "create",
+            "task",
+            "Unrelated",
+            "-p",
+            "DEM",
+            "--from",
+            "DEM-R1",
+            "-o",
+            "json",
+        ],
+    );
+    let view = show();
+    assert_eq!(view["total"], 3);
+    assert_eq!(view["done"], 1);
+    assert_eq!(view["items"][0]["progress"], "Storage test passed");
+    assert_eq!(view["items"][1]["blocked_by"], serde_json::json!([]));
+    assert_eq!(view["references"][0]["id"], "DEM-R2");
+    let lookup = ok(
+        root,
+        &["changeset", "facts", "SQL åter", "-p", "DEM", "-o", "json"],
+    );
+    assert_eq!(lookup[0]["id"], "DEM-R2");
+    let history = || ok(root, &["changeset", "list", "-p", "DEM", "-o", "json"]);
+    assert_eq!(history()[0]["facts"], 1);
+    assert_eq!(
+        run(root, &["changeset", "show", "DEM-R2", "-o", "json"])
+            .status
+            .code(),
+        Some(3)
+    );
+    ok(root, &["archive", "resource", "DEM-R2", "-o", "json"]);
+    ok(root, &["archive", "resource", "DEM-R1", "-o", "json"]);
+    assert_eq!(history()[0]["status"], "archived");
+    assert_eq!(show()["facts"], 0);
+    assert_eq!(
+        ok(root, &["changeset", "facts", "-p", "DEM", "-o", "json"]),
+        serde_json::json!([])
+    );
+    assert_eq!(
+        ok(root, &["validate", "-p", "DEM", "-o", "json"])["valid"],
+        true
+    );
+    let output = run(root, &["changeset", "show", "DEM-R1"]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1/3 done"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Return orders newest first"));
+}
+
+#[test]
+fn changeset_concurrent_creators_keep_tasks_in_their_own_plan() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    create_project(root);
+    let children: Vec<_> = (0..5)
+        .map(|i| {
+            Command::new(bin())
+                .args([
+                    "changeset",
+                    "create",
+                    &format!("Plan {i}"),
+                    "--step",
+                    &format!("First {i}"),
+                    "--step",
+                    "Second",
+                    "--after",
+                    "2:1",
+                    "-p",
+                    "DEM",
+                    "-o",
+                    "json",
+                ])
+                .env("TASKER_ROOT", root)
+                .env("TASKER_ACTOR", "tester")
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let mut ids = std::collections::BTreeSet::new();
+    for (i, child) in children.into_iter().enumerate() {
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let id = plan["id"].as_str().unwrap();
+        assert!(ids.insert(id.to_owned()));
+        let view = ok(root, &["changeset", "show", id, "-o", "json"]);
+        assert_eq!(view["total"], 2);
+        assert_eq!(view["items"][0]["header"], format!("First {i}"));
+        assert_eq!(view["items"][1]["blocked_by"][0], view["items"][0]["id"]);
+    }
+    let history = ok(
+        root,
+        &[
+            "changeset",
+            "list",
+            "-p",
+            "DEM",
+            "--offset",
+            "1",
+            "--limit",
+            "2",
+            "-o",
+            "json",
+        ],
+    );
+    assert_eq!(history[0]["id"], "DEM-R4");
+    assert_eq!(history.as_array().unwrap().len(), 2);
+    assert_eq!(
+        ok(root, &["validate", "-p", "DEM", "-o", "json"])["valid"],
+        true
+    );
+}
+
+#[test]
+fn changeset_stories_are_decomposed_only_on_demand() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    create_project(root);
+    for title in ["Track orders", "Search orders"] {
+        ok(
+            root,
+            &[
+                "create",
+                "task",
+                title,
+                "--type",
+                "story",
+                "--acceptance-criterion",
+                "User can verify this",
+                "-p",
+                "DEM",
+                "-o",
+                "json",
+            ],
+        );
+    }
+    let history = |story: &str| ok(root, &["changeset", "list", "--story", story, "-o", "json"]);
+    assert_eq!(history("DEM-1"), serde_json::json!([]));
+    let stale = run(
+        root,
+        &[
+            "changeset",
+            "create",
+            "Stale",
+            "--story",
+            "DEM-1",
+            "--if-revision",
+            "9",
+            "--step",
+            "A",
+            "-o",
+            "json",
+        ],
+    );
+    assert_eq!(stale.status.code(), Some(4));
+    for name in ["Storage", "API"] {
+        ok(
+            root,
+            &[
+                "changeset",
+                "create",
+                name,
+                "--story",
+                "DEM-1",
+                "--if-revision",
+                "1",
+                "--step",
+                "Implement",
+                "--step",
+                "Test",
+                "-o",
+                "json",
+            ],
+        );
+    }
+    let plans = history("DEM-1");
+    assert_eq!(plans.as_array().unwrap().len(), 2);
+    assert_eq!(plans[1]["stories"][0], "DEM-1");
+    assert_eq!(history("DEM-2"), serde_json::json!([]));
+    let steps = ok(root, &["changeset", "show", "DEM-R1", "-o", "json"]);
+    assert_eq!(steps["brief"], "");
+    assert_eq!(steps["stories"][0], "DEM-1");
+    assert_eq!(steps["total"], 2);
+    let task = ok(root, &["get", "task", "DEM-3", "-o", "json"]);
+    assert_eq!(task["relations"][0]["target"], "DEM-1");
+    assert_eq!(task["relations"][0]["type"], "subtask_of");
+    assert_eq!(
+        ok(root, &["get", "task", "DEM-2", "-o", "json"])["state"],
+        "backlog"
+    );
+    assert_eq!(
+        run(
+            root,
+            &[
+                "changeset",
+                "create",
+                "Bad",
+                "--story",
+                "DEM-3",
+                "--step",
+                "A",
+                "-o",
+                "json"
+            ]
+        )
+        .status
+        .code(),
+        Some(2)
+    );
+    assert_eq!(
+        ok(root, &["validate", "-p", "DEM", "-o", "json"])["valid"],
+        true
+    );
+}
+
+#[test]
+fn changeset_carries_story_and_project_decisions_with_their_actual_status() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    create_project(root);
+    ok(
+        root,
+        &[
+            "create",
+            "task",
+            "Track orders",
+            "--type",
+            "story",
+            "-p",
+            "DEM",
+            "-o",
+            "json",
+        ],
+    );
+    for (name, scope) in [
+        ("DB", "linked"),
+        ("Cache", "linked"),
+        ("API", "project"),
+        ("Other", "linked"),
+        ("New DB", "linked"),
+    ] {
+        ok(
+            root,
+            &[
+                "create", "decision", name, "--scope", scope, "-p", "DEM", "-o", "json",
+            ],
+        );
+    }
+    for id in ["DEM-D1", "DEM-D3", "DEM-D4", "DEM-D5"] {
+        ok(root, &["decision", "accept", id, "-o", "json"]);
+    }
+    ok(
+        root,
+        &[
+            "context-ref",
+            "add",
+            "DEM-1",
+            "DEM-D1",
+            "--role",
+            "constrained_by",
+            "-o",
+            "json",
+        ],
+    );
+    ok(
+        root,
+        &[
+            "changeset",
+            "create",
+            "Store",
+            "--story",
+            "DEM-1",
+            "--decision",
+            "DEM-D2",
+            "--step",
+            "A",
+            "--step",
+            "B",
+            "-o",
+            "json",
+        ],
+    );
+    let refs = ok(root, &["get", "task", "DEM-3", "-o", "json"])["context_refs"].clone();
+    assert_eq!(refs.as_array().unwrap().len(), 3);
+    let show = || ok(root, &["changeset", "show", "DEM-R1", "-o", "json"])["decisions"].clone();
+    let rows = show();
+    assert_eq!(rows.as_array().unwrap().len(), 3);
+    assert_eq!(rows[1]["status"], "proposed");
+    ok(
+        root,
+        &[
+            "decision",
+            "supersede",
+            "DEM-D1",
+            "--with",
+            "DEM-D5",
+            "-o",
+            "json",
+        ],
+    );
+    let rows = show();
+    assert_eq!(rows[0]["status"], "superseded");
+    assert_eq!(rows[3]["id"], "DEM-D5");
+    assert_eq!(rows[3]["status"], "accepted");
+    assert_eq!(
+        ok(root, &["validate", "-p", "DEM", "-o", "json"])["valid"],
+        true
+    );
+}
+
+#[test]
+fn pi_install_embeds_every_module_and_preserves_local_edits() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let agent = root.join("My Pi");
+    let path = agent.to_str().unwrap();
+    let args = ["pi", "install", "--agent-dir", path, "-o", "json"];
+    let mut verify = args.to_vec();
+    verify.push("--check");
+    assert_eq!(fail(root, &verify).1["error"]["code"], "pi_file_missing");
+    assert!(!agent.exists());
+    assert_eq!(ok(root, &args)["written"], true);
+    for name in [
+        "tasker",
+        "checkpoint",
+        "commands",
+        "context",
+        "session",
+        "widget",
+        "tool",
+        "index",
+    ] {
+        assert!(agent.join(format!("extensions/tasker/{name}.ts")).is_file());
+    }
+    assert!(agent.join("skills/tasker/scripts/setup.mjs").is_file());
+    assert_eq!(ok(root, &verify)["written"], false);
+    std::fs::write(agent.join("extensions/tasker/widget.ts"), "custom").unwrap();
+    assert_eq!(fail(root, &verify).1["error"]["code"], "skill_exists");
+    let mut replace = args.to_vec();
+    replace.push("--force");
+    assert_eq!(ok(root, &replace)["replaced"], true);
+    assert_eq!(ok(root, &args)["written"], false);
+    std::fs::write(agent.join("skills/tasker/SKILL.md"), "local").unwrap();
+    let entry = agent.join("extensions/tasker/index.ts");
+    std::fs::remove_file(&entry).unwrap();
+    let (code, error) = fail(root, &args);
+    assert_eq!(code, Some(4));
+    assert_eq!(error["error"]["code"], "skill_exists");
+    assert!(!entry.exists());
+    let mut scoped = args.to_vec();
+    scoped.push("--extension-only");
+    assert_eq!(ok(root, &scoped)["written"], true);
+    assert_eq!(
+        std::fs::read_to_string(agent.join("skills/tasker/SKILL.md")).unwrap(),
+        "local"
+    );
 }

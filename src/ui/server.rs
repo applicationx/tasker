@@ -367,7 +367,10 @@ fn parse_request(
         status,
         message,
     };
-    if stream.set_read_timeout(Some(HEADER_DEADLINE)).is_err()
+    // Winsock can inherit the listener's nonblocking mode. Workers use
+    // blocking I/O with deadlines, including for browser preconnections.
+    if stream.set_nonblocking(false).is_err()
+        || stream.set_read_timeout(Some(HEADER_DEADLINE)).is_err()
         || stream.set_write_timeout(Some(WRITE_TIMEOUT)).is_err()
     {
         return Err(fail(stream, 500, "Cannot set socket deadlines"));

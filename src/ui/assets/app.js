@@ -3,6 +3,7 @@ import { avatar, clear, el, errorView, loadingView } from "./dom.js";
 import { projectName, projectsFrom, taskRecords, userFrom, usersFrom, workflowFrom } from "./model.js";
 import { HashRouter, projectHref, taskHref } from "./router.js";
 import { renderBoard } from "./views/board.js";
+import { renderChangesets } from "./views/changesets.js";
 import { renderBrief } from "./views/brief.js";
 import { renderDependencies } from "./views/dependencies.js";
 import { renderHistory } from "./views/history.js";
@@ -17,6 +18,7 @@ const renderers = {
   projects: renderProjects,
   overview: renderOverview,
   board: renderBoard,
+  changesets: renderChangesets,
   tasks: renderTasks,
   task: renderTask,
   taskBrief: renderBrief,

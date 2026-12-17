@@ -1,3 +1,5 @@
+pub(crate) mod changeset;
+
 use crate::cli::*;
 use crate::error::{AppError, ErrorCategory, Result};
 use crate::knowledge::model::{DecisionMeta, DecisionStatus};
@@ -35,6 +37,7 @@ pub fn execute(cli: &Cli) -> Result<Value> {
         )),
         Command::Type { command } => type_command(cli, command),
         Command::Skill { command } => crate::skill::command(command),
+        Command::Pi { command } => crate::skill::pi_command(command),
         Command::Get { command } => get_command(cli, command),
         Command::Update { command } => update_command(cli, command),
         Command::Archive { command } => match command {
@@ -59,6 +62,7 @@ pub fn execute(cli: &Cli) -> Result<Value> {
         Command::Relation { command } => relation_command(cli, command),
         Command::Search { command } => search_command(cli, command),
         Command::Changelog(args) => changelog_command(cli, args),
+        Command::Changeset { command } => changeset::execute(cli, command),
         Command::Validate => validate_command(cli),
     }
 }
@@ -796,6 +800,78 @@ fn description_value(direct: &Option<String>, file: &Option<String>) -> Result<O
     Ok(direct.clone())
 }
 
+fn validate_task_allocator(meta: &Meta, existing_tasks: &[Task]) -> Result<()> {
+    let max_task_number = existing_tasks
+        .iter()
+        .filter_map(|task| task.id.rsplit_once('-')?.1.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+    if meta.schema_version != SCHEMA_VERSION
+        || meta.next_task_number == 0
+        || meta.next_task_number <= max_task_number
+    {
+        return Err(AppError::project(
+            "meta.json next_task_number must exceed all allocated task IDs",
+        )
+        .detail("next_task_number", meta.next_task_number)
+        .detail("max_task_number", max_task_number));
+    }
+    Ok(())
+}
+
+fn allocate_task_id(project: &Project, meta: &mut Meta) -> Result<String> {
+    let id = format!("{}-{}", project.config.prefix, meta.next_task_number);
+    if project
+        .path
+        .join("tasks")
+        .join(format!("{id}.json"))
+        .exists()
+    {
+        return Err(AppError::new(
+            "task_id_exists",
+            format!("Task {id} already exists; refusing to reuse an allocated ID"),
+            ErrorCategory::Conflict,
+        )
+        .detail("task_id", id));
+    }
+    meta.next_task_number = meta
+        .next_task_number
+        .checked_add(1)
+        .ok_or_else(|| AppError::project("Task ID space exhausted"))?;
+    Ok(id)
+}
+
+fn new_task(
+    project: &Project,
+    actor: &User,
+    id: String,
+    header: String,
+    task_type: String,
+) -> Task {
+    let timestamp = now();
+    Task {
+        schema_version: SCHEMA_VERSION,
+        id,
+        task_type,
+        header: header.trim().to_string(),
+        description: String::new(),
+        acceptance_criteria: vec![],
+        next_acceptance_number: 1,
+        context: vec![],
+        context_refs: vec![],
+        state: project.config.workflow.initial_state.clone(),
+        assignee: None,
+        tags: vec![],
+        dependencies: vec![],
+        relations: vec![],
+        created_at: timestamp.clone(),
+        created_by: actor.id.clone(),
+        updated_at: timestamp,
+        updated_by: actor.id.clone(),
+        revision: 1,
+    }
+}
+
 fn create_task(cli: &Cli, args: &CreateTaskArgs) -> Result<Value> {
     let mut input = structured_task_input(
         args.input_args.input,
@@ -904,80 +980,35 @@ fn create_task(cli: &Cli, args: &CreateTaskArgs) -> Result<Value> {
     };
     let actor = actor_locked(cli, &project, None)?;
     let mut meta = storage::read_meta(&project)?;
-    let max_task_number = existing_tasks
-        .iter()
-        .filter_map(|task| task.id.rsplit_once('-')?.1.parse::<u64>().ok())
-        .max()
-        .unwrap_or(0);
-    if meta.schema_version != SCHEMA_VERSION
-        || meta.next_task_number == 0
-        || meta.next_task_number <= max_task_number
-    {
-        return Err(AppError::project(
-            "meta.json next_task_number must exceed all allocated task IDs",
-        )
-        .detail("next_task_number", meta.next_task_number)
-        .detail("max_task_number", max_task_number));
-    }
-    let id = format!("{}-{}", project.config.prefix, meta.next_task_number);
-    if project
-        .path
-        .join("tasks")
-        .join(format!("{id}.json"))
-        .exists()
-    {
-        return Err(AppError::new(
-            "task_id_exists",
-            format!("Task {id} already exists; refusing to reuse an allocated ID"),
-            ErrorCategory::Conflict,
-        )
-        .detail("task_id", id));
-    }
+    validate_task_allocator(&meta, &existing_tasks)?;
+    let id = allocate_task_id(&project, &mut meta)?;
     let meta_path = project.path.join("meta.json");
     let old_meta_bytes = fs::read(&meta_path)
         .map_err(|error| AppError::io(error, "cannot read meta.json before task creation"))?;
-    meta.next_task_number += 1;
-    let timestamp = now();
-    let mut task = Task {
-        schema_version: SCHEMA_VERSION,
-        id,
-        task_type,
-        header: header.trim().to_string(),
-        description: input.description.unwrap_or_default(),
-        acceptance_criteria: {
-            let values = input.acceptance_criteria.unwrap_or_default();
-            values
-                .into_iter()
-                .enumerate()
-                .map(|(index, text)| AcceptanceCriterion {
-                    id: format!("AC-{}", index + 1),
-                    text,
-                    completed: false,
-                    completed_at: None,
-                    completed_by: None,
-                })
-                .collect()
-        },
-        next_acceptance_number: 1,
-        context: vec![],
-        context_refs,
-        state: project.config.workflow.initial_state.clone(),
-        assignee: None,
-        tags: input.tags.unwrap_or_default(),
-        dependencies: args.blocked_by.clone(),
-        relations: parent
-            .into_iter()
-            .map(|target| Relation {
-                kind: "subtask_of".into(),
-                target,
-            })
-            .collect(),
-        created_at: timestamp.clone(),
-        created_by: actor.id.clone(),
-        updated_at: timestamp,
-        updated_by: actor.id.clone(),
-        revision: 1,
-    };
+    let mut task = new_task(&project, &actor, id, header, task_type);
+    task.description = input.description.unwrap_or_default();
+    task.acceptance_criteria = input
+        .acceptance_criteria
+        .unwrap_or_default()
+        .into_iter()
+        .enumerate()
+        .map(|(index, text)| AcceptanceCriterion {
+            id: format!("AC-{}", index + 1),
+            text,
+            completed: false,
+            completed_at: None,
+            completed_by: None,
+        })
+        .collect();
+    task.context_refs = context_refs;
+    task.tags = input.tags.unwrap_or_default();
+    task.dependencies = args.blocked_by.clone();
+    if let Some(target) = parent {
+        task.relations.push(Relation {
+            kind: "subtask_of".into(),
+            target,
+        });
+    }
     task.next_acceptance_number = task.acceptance_criteria.len() as u64 + 1;
     task.normalize();
     if args.blocks.is_empty() {

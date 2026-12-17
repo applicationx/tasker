@@ -11,6 +11,8 @@ publish = ["appx-hosted"]
 include = [
     "/src/**",
     "/skills/**",
+    "/pi-tasker/*.ts",
+    "/pi-tasker/package.json",
     "/build.rs",
     "/docs/assets/tasker-icon.ico",
     "/README.md",

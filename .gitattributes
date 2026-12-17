@@ -1,0 +1,4 @@
+skills/**/SKILL.md text eol=lf
+skills/pi/tasker/scripts/*.mjs text eol=lf
+pi-tasker/*.ts text eol=lf
+pi-tasker/package.json text eol=lf

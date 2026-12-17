@@ -505,6 +505,7 @@ fn ui_http_security_snapshots_manual_edits_and_offline_assets() {
         "/assets/views/brief.js",
         "/assets/views/dependencies.js",
         "/assets/views/history.js",
+        "/assets/views/changesets.js",
         "/assets/views/knowledge.js",
         "/assets/views/overview.js",
         "/assets/views/projects.js",
@@ -1448,4 +1449,24 @@ fn raw_sse_event(port: u16, path: &str, token: &str) -> Http {
         headers,
         body: bytes[split + 4..].to_vec(),
     }
+}
+
+#[test]
+fn ui_accepts_browser_preconnections_and_split_headers() {
+    let fixture = Fixture::new();
+    let ui = fixture.start();
+    let mut stream = TcpStream::connect(("127.0.0.1", ui.port)).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+        .unwrap();
+    // Browsers may establish a speculative connection before selecting an asset.
+    std::thread::sleep(std::time::Duration::from_millis(70));
+    write!(stream, "GET /assets/views/changesets.js HTTP/1.1\r\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    write!(stream, "Host: 127.0.0.1:{}\r\n\r\n", ui.port).unwrap();
+    let mut bytes = vec![];
+    stream.read_to_end(&mut bytes).unwrap();
+    let response = parse_http(bytes);
+    assert_eq!(response.status, 200);
+    assert!(String::from_utf8_lossy(&response.body).contains("renderChangesets"));
 }

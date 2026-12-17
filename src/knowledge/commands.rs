@@ -140,6 +140,38 @@ pub fn create_resource(cli: &Cli, args: &CreateResourceArgs) -> Result<Value> {
     {
         patch.content = piped_stdin().ok().filter(|content| !content.is_empty());
     }
+    store_resource(cli, patch, None)
+}
+
+pub(crate) fn create_changeset(cli: &Cli, args: &CreateChangesetArgs) -> Result<Value> {
+    let patch = ResourcePatch {
+        title: Some(args.title.clone()),
+        kind: Some(ResourceKind::Plan),
+        status: Some(ResourceStatus::Active),
+        tags: Some(vec!["changeset".into()]),
+        content: match args.brief.as_deref().map(str::trim) {
+            Some(text)
+                if text.is_empty()
+                    || text.chars().count() > 600
+                    || text.chars().any(char::is_control) =>
+            {
+                return Err(AppError::input(
+                    "--brief must be a single line of 1–600 characters",
+                ));
+            }
+            Some(text) => Some(format!("# {}\n\n{text}\n", args.title.trim())),
+            None => None,
+        },
+        ..Default::default()
+    };
+    store_resource(cli, patch, Some(args))
+}
+
+fn store_resource(
+    cli: &Cli,
+    patch: ResourcePatch,
+    plan: Option<&CreateChangesetArgs>,
+) -> Result<Value> {
     if patch.path.is_some() && patch.content.is_some() {
         return Err(AppError::input(
             "Referenced resource --path cannot be combined with managed content",
@@ -161,7 +193,10 @@ pub fn create_resource(cli: &Cli, args: &CreateResourceArgs) -> Result<Value> {
     } else {
         format!("# {title}\n")
     };
-    let project = storage::resolve_project(cli.project.as_deref(), None)?;
+    let project = storage::resolve_project(
+        cli.project.as_deref(),
+        plan.and_then(|args| args.story.as_deref()),
+    )?;
     if let Some(path) = &source_path {
         super::safe_path::read(&project.path, path)?;
     }
@@ -206,35 +241,56 @@ pub fn create_resource(cli: &Cli, args: &CreateResourceArgs) -> Result<Value> {
     let meta_path = project.path.join("meta.json");
     let old_meta_bytes = fs::read(&meta_path)
         .map_err(|error| AppError::io(error, "cannot read meta.json before resource creation"))?;
-    meta.next_resource_number += 1;
-    let new_meta_bytes = json_bytes(&meta)?;
+    meta.next_resource_number = meta
+        .next_resource_number
+        .checked_add(1)
+        .ok_or_else(|| AppError::project("Resource ID space exhausted"))?;
+    let tasks = match plan {
+        Some(args) => crate::app::changeset::plan_tasks(&project, &actor, &mut meta, &id, args)?,
+        None => Vec::new(),
+    };
     let bytes = super::frontmatter::serialize(&document.metadata, &document.body)?;
-    let batch = crate::transaction::MutationBatch::prepare(
-        &project,
-        "resource.created",
-        vec![
-            (meta_path, Some(old_meta_bytes), new_meta_bytes),
-            (document.path.clone(), None, bytes.clone()),
-        ],
-    )?;
+    let mut files = vec![
+        (meta_path, Some(old_meta_bytes), json_bytes(&meta)?),
+        (document.path.clone(), None, bytes.clone()),
+    ];
+    for task in &tasks {
+        files.push((
+            project.path.join("tasks").join(format!("{}.json", task.id)),
+            None,
+            json_bytes(task)?,
+        ));
+    }
+    let batch = crate::transaction::MutationBatch::prepare(&project, "resource.created", files)?;
     batch.apply(&project)?;
-    if let Err(error) = event(
-        &project,
-        &actor,
-        "resource.created",
-        None,
-        None,
-        json!({
-            "resource_id": id, "path": relative(&project, &document.path), "revision": 1,
-            "metadata": {"from": null, "to": document.metadata},
-            "sha256": super::sha256(&bytes), "bytes": bytes.len(), "transaction_id": batch.id()
-        }),
-    ) {
+    let mut changes = json!({
+        "resource_id": id, "path": relative(&project, &document.path), "revision": 1,
+        "metadata": {"from": null, "to": document.metadata},
+        "sha256": super::sha256(&bytes), "bytes": bytes.len(), "transaction_id": batch.id()
+    });
+    if !tasks.is_empty() {
+        // This is the commit marker for the whole plan, including all task allocations.
+        changes["tasks"] = json!(tasks);
+    }
+    if let Err(error) = event(&project, &actor, "resource.created", None, None, changes) {
         batch.rollback(&project)?;
         batch.finish()?;
         return Err(error);
     }
     batch.finish()?;
+    if plan.is_some() {
+        for task in &tasks {
+            event(
+                &project,
+                &actor,
+                "task.created",
+                Some(&task.id),
+                Some(task.revision),
+                json!({"task": {"from": null, "to": task}, "changeset": id}),
+            )?;
+        }
+        return Ok(json!({"id": id, "title": document.metadata.title, "tasks": tasks}));
+    }
     super::resource_value(&project, &document, true)
 }
 

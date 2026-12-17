@@ -66,6 +66,9 @@ pub fn render_command_success(cli: &Cli, value: &Value) -> String {
         (cli::Command::Ui { .. }, OutputFormat::Human | OutputFormat::Markdown) => {
             ui::human_lifecycle(value).unwrap_or_else(|| human_value(value))
         }
+        (cli::Command::Changeset { .. }, OutputFormat::Human | OutputFormat::Markdown) => {
+            render_changeset(value)
+        }
         (cli::Command::Brief(_), OutputFormat::Human | OutputFormat::Markdown) => {
             render_brief_markdown(value)
         }
@@ -264,6 +267,72 @@ pub(crate) fn render_brief_markdown(value: &Value) -> String {
         ));
     }
     output
+}
+
+fn render_changeset(value: &Value) -> String {
+    if let Some(rows) = value.as_array() {
+        if rows.is_empty() {
+            return "No results.".to_owned();
+        }
+        return rows
+            .iter()
+            .map(render_changeset)
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    let id = value["id"].as_str().unwrap_or_default();
+    let title = value["title"].as_str().unwrap_or_default();
+    let mut lines = vec![format!("{id}  {title}")];
+    if let Some(stories) = value["stories"].as_array() {
+        for story in stories.iter().filter_map(Value::as_str) {
+            lines[0].push_str(&format!(" · {story}"));
+        }
+    }
+    if let Some(total) = value["total"].as_u64() {
+        lines[0].push_str(&format!(
+            "  {}/{} done · {} active · {} closed without completion · {} facts",
+            value["done"], total, value["active"], value["closed"], value["facts"]
+        ));
+        if value["status"] == "archived" {
+            lines[0].push_str(" · archived");
+        }
+    }
+    if let Some(brief) = value["brief"].as_str().filter(|s| !s.is_empty()) {
+        lines.push(format!("  {brief}"));
+    }
+    if let Some(items) = value["items"]
+        .as_array()
+        .or_else(|| value["tasks"].as_array())
+    {
+        for item in items {
+            let mut line = format!("  {}", human_line(item));
+            if let Some(ids) = item["blocked_by"].as_array().filter(|v| !v.is_empty()) {
+                line.push_str(&format!(
+                    " · blocked by {}",
+                    ids.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            lines.push(line);
+            if let Some(progress) = item["progress"].as_str() {
+                lines.push(format!("    {progress}"));
+            }
+        }
+    }
+    if let Some(decisions) = value["decisions"].as_array() {
+        for decision in decisions {
+            let status = decision["status"].as_str().unwrap_or_default();
+            lines.push(format!("  [{status}] {}", render_changeset(decision)));
+        }
+    }
+    if let Some(facts) = value["references"].as_array() {
+        for fact in facts {
+            lines.push(format!("  • {}", render_changeset(fact)));
+        }
+    }
+    lines.join("\n")
 }
 
 fn human_value(value: &Value) -> String {

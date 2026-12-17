@@ -2,6 +2,7 @@ const ROUTES = [
   ["projects", /^\/projects\/?$/],
   ["overview", /^\/p\/([^/]+)\/overview\/?$/],
   ["board", /^\/p\/([^/]+)\/board\/?$/],
+  ["changesets", /^\/p\/([^/]+)\/changesets(?:\/([^/]+))?\/?$/],
   ["tasks", /^\/p\/([^/]+)\/tasks\/?$/],
   ["taskBrief", /^\/p\/([^/]+)\/tasks\/([^/]+)\/brief\/?$/],
   ["task", /^\/p\/([^/]+)\/tasks\/([^/]+)\/?$/],

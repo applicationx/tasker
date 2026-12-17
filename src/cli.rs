@@ -20,6 +20,16 @@ AGENT QUICKSTART
   tasker ui start --open
   tasker mcp
   tasker skill install --agent claude
+  tasker pi install
+
+  # Group work, inspect earlier changesets and recall verified facts
+  tasker changeset create "Orders API" -p PEV --brief "Return orders newest first" --step "Storage" --step "API" --after 2:1
+  tasker changeset list -p PEV
+  tasker create task "Track my orders" --type story -p PEV
+  tasker changeset create "Tracking" --story PEV-3 --step "Read model" --step "Tracking link"
+  tasker changeset list --story PEV-3
+  tasker changeset show PEV-R1
+  tasker changeset facts -p PEV
 
   # Find and atomically claim available work
   tasker next -p PEV -o json
@@ -258,6 +268,12 @@ pub enum Command {
         #[command(subcommand)]
         command: UiCommand,
     },
+    /// Install the embedded Pi extension and setup skill
+    #[command(after_help = "Example: tasker pi install")]
+    Pi {
+        #[command(subcommand)]
+        command: PiCommand,
+    },
     /// Read or update global configuration
     #[command(
         long_about = "Read or update global configuration.\n\nThe project root resolves from --root, then TASKER_ROOT, then the nearest .tasker folder at or above the current directory, then global config, then ~/tasker. `config show` reports which one applied as root_source (flag, env, workspace, config, or default). TASKER_CONFIG_DIR overrides the configuration directory that holds config.toml and registry.toml.\nThe default output resolves from --output, TASKER_OUTPUT, global config, then human.\n\nExamples:\n  tasker config show\n  tasker config get projects-root\n  tasker config set projects-root ~/Development/projects\n  tasker config set default-output json"
@@ -339,12 +355,13 @@ Examples:
     },
     /// Print or install the agent skill that matches this Tasker version
     #[command(
-        long_about = "Print or install the Tasker agent skill embedded in this binary, so Claude Code, Codex, and Cursor agents learn the current CLI. Installation writes one file and never touches project data. Without --repo the skill is installed for your user; with --repo it is written under the Git top level so it is committed with the code.
+        long_about = "Print or install the Tasker agent skill embedded in this binary, so Claude Code, Codex, Cursor, and Pi agents learn the current CLI. Installation writes one file and never touches project data. Without --repo the skill is installed for your user; with --repo it is written under the Git top level so it is committed with the code.
 
 Targets:
   claude  ~/.claude/skills/tasker/SKILL.md      (--repo: .claude/skills/tasker/SKILL.md)
   codex   ~/.agents/skills/tasker/SKILL.md      (--repo: .agents/skills/tasker/SKILL.md)
   cursor  ~/.cursor/skills/tasker/SKILL.md      (--repo: .cursor/skills/tasker/SKILL.md)
+  pi      ~/.pi/agent/skills/tasker/SKILL.md    (--repo: .pi/skills/tasker/SKILL.md)
 
 Examples:
   tasker skill show
@@ -471,6 +488,14 @@ Examples:
         #[command(subcommand)]
         command: SearchCommand,
     },
+    /// Group work in named plans and review progress and facts
+    #[command(
+        after_help = "Examples:\n  tasker changeset create \"Orders API\" -p APP --step \"Storage\" --step \"API\" --after 2:1\n  tasker changeset list -p APP\n  tasker changeset show APP-R1\n  tasker changeset facts -p APP"
+    )]
+    Changeset {
+        #[command(subcommand)]
+        command: ChangesetCommand,
+    },
     /// Query newest-first immutable project audit history
     #[command(
         long_about = "Query immutable project changelog events, newest first. Filter by task, actor, or case-sensitive exact action. Discover action names from an unfiltered query; common values include project.created, user.created, task.created, task.updated, task.claimed, task.transitioned, task.acceptance_completed, and task.context_added. For curated task-level progress and decisions use 'tasker context'.\n\nExamples:\n  tasker changelog -p APP --limit 20\n  tasker changelog --task APP-12 --action task.transitioned -o json\n  tasker changelog -p APP --actor pi-backend -o yaml"
@@ -481,6 +506,61 @@ Examples:
         long_about = "Validate manually editable project files and invariants: typed schemas; task/user/resource/decision filenames and IDs; workflow and graphs; acceptance/context/context_refs; safe referenced sources; decision sections/lifecycle/supersession; allocators; transactions; and changelog schemas. Legacy missing knowledge paths produce warnings and remain valid. Validation never creates, repairs, or recovers files. Success returns valid=true; errors use exit code 5.\n\nExamples:\n  tasker validate -p APP\n  tasker validate -p APP -o json"
     )]
     Validate,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ChangesetCommand {
+    /// Atomically create an active plan and its tasks. Link more tasks with --context-ref APP-R1:implements
+    Create(CreateChangesetArgs),
+    /// List changesets, including archived plans, newest first
+    List {
+        /// Only plans with tasks belonging to this user story
+        #[arg(long)]
+        story: Option<String>,
+        #[command(flatten)]
+        page: ChangesetPage,
+    },
+    /// Show one plan with tasks, dependencies, progress and associated facts
+    Show { id: String },
+    /// Find active facts by title. Save with create resource --kind reference --status active --tag fact
+    Facts {
+        /// Case-insensitive terms, all of which must match the fact title
+        query: Option<String>,
+        #[command(flatten)]
+        page: ChangesetPage,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct CreateChangesetArgs {
+    /// A short name for the outcome
+    pub title: String,
+    /// One-line scope and completion criteria, saved in the plan document
+    #[arg(long)]
+    pub brief: Option<String>,
+    /// Link each new task to an existing user story as a subtask
+    #[arg(long)]
+    pub story: Option<String>,
+    /// Reject changes if the story has changed since planning
+    #[arg(long, requires = "story")]
+    pub if_revision: Option<u64>,
+    /// Also link this decision to all steps. Story decision links are inherited
+    #[arg(long = "decision")]
+    pub decisions: Vec<String>,
+    /// Ordered, independently checkable task. Repeat once per step
+    #[arg(long = "step", required = true)]
+    pub steps: Vec<String>,
+    /// Make a step depend on an earlier step, e.g. 3:1. Repeat for multiple edges
+    #[arg(long, value_name = "STEP:PREREQUISITE")]
+    pub after: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct ChangesetPage {
+    #[arg(long, default_value_t = 50)]
+    pub limit: usize,
+    #[arg(long, default_value_t = 0)]
+    pub offset: usize,
 }
 
 #[derive(Debug, Args)]
@@ -552,6 +632,28 @@ pub struct TypeAddArgs {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum PiCommand {
+    /// Install under the Pi agent directory. No MCP server, UI or network access required
+    #[command(
+        after_help = "Examples:\n  tasker pi install\n  tasker pi install --check\n  tasker pi install --agent-dir ./test-agent -o json"
+    )]
+    Install {
+        /// Override PI_CODING_AGENT_DIR or ~/.pi/agent
+        #[arg(long)]
+        agent_dir: Option<String>,
+        /// Leave the existing setup skill untouched
+        #[arg(long)]
+        extension_only: bool,
+        /// Check installed files against this binary without writing anything
+        #[arg(long, conflicts_with = "force")]
+        check: bool,
+        /// Replace differing packaged files after reviewing local customizations
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum SkillCommand {
     /// Print the embedded SKILL.md
     #[command(long_about = "Print the embedded agent skill.
@@ -566,6 +668,7 @@ Example:
 Examples:
   tasker skill install --agent claude
   tasker skill install --agent codex --repo
+  tasker skill install --agent pi
   tasker skill install --agent cursor --path ./tmp-skills"
     )]
     Install(SkillInstallArgs),
@@ -577,6 +680,7 @@ pub enum SkillAgent {
     Claude,
     Codex,
     Cursor,
+    Pi,
 }
 
 #[derive(Debug, Args)]

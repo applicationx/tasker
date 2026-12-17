@@ -214,10 +214,74 @@ tasker skill show                         # print it
 tasker skill install --agent claude       # ~/.claude/skills/tasker/SKILL.md
 tasker skill install --agent codex        # ~/.agents/skills/tasker/SKILL.md
 tasker skill install --agent cursor       # ~/.cursor/skills/tasker/SKILL.md
+tasker skill install --agent pi           # portable setup skill only, ~/.pi/agent/skills/tasker/
 tasker skill install --agent claude --repo   # .claude/skills/tasker/SKILL.md in this repository
 ```
 
 With `--repo` the skill goes under the Git top level (`.claude/skills`, `.agents/skills`, or `.cursor/skills`) so it is committed with the code. An existing different file is kept unless you pass `--force`. Agents can use the CLI with the skill, the MCP server, or both.
+
+## Live task list in Pi
+
+The binary embeds a native [Pi extension](https://docs.pi.dev/latest/extensions) and a small [setup skill](skills/pi/tasker/SKILL.md). The extension uses the local CLI. The web UI and MCP server are optional. A trusted Pi project and Pi 1.10 or later are required. No separate npm installation or background process is needed.
+
+```sh
+# With the private appx registry and its OS credential provider configured
+mise exec rust@stable -- cargo install --locked --registry appx --version =0.1.1 tasker
+tasker pi install
+tasker pi install --check
+```
+
+Run `/reload` in Pi and type `/tasker help`. The installer targets `~/.pi/agent`, honors `PI_CODING_AGENT_DIR` and accepts `--agent-dir`. Use `--extension-only` to keep a custom skill. It checks all files first, preserves identical files and rejects different ones unless you explicitly pass `--force`. `PI_TASKER_BIN` can point to an absolute executable. Otherwise the extension prefers the Cargo installation, then PATH.
+
+On a new Mac, copy the folder `skills/pi/tasker` to `~/.pi/agent/skills/tasker`, including `scripts/setup.mjs`. The skill contains the private Nexus registry URL, version, macOS Keychain instructions and a fallback for a single-file skill. From a trusted directory with mise, Node, a Rust toolchain, a linker and read access to the private registry, run
+
+```sh
+mise exec -- node ~/.pi/agent/skills/tasker/scripts/setup.mjs
+mise exec -- node ~/.pi/agent/skills/tasker/scripts/setup.mjs --check
+```
+
+Use `--mcp` only if you also want the full CLI over stdio through [Pi MCP](https://docs.pi.dev/latest/mcp). The installer requests deferred exposure and checks that the server lists tools. It leaves differing entries alone. No publishing token or Git checkout is needed. Setup does not copy boards, sessions, secrets or credentials from another host.
+
+### Planning and working
+
+For significant implementation requests in English or Swedish, Pi can plan a deliverable and show the steps above the editor. Small questions do not need a tracker. Prompt recognition is heuristic. The commands below give explicit control.
+
+| Pi command | Purpose |
+| --- | --- |
+| `/tasker plan <goal>` | Start one deliverable. Store a short brief with constraints and acceptance checks. |
+| `/tasker stories <goal>` | Draft stories and criteria for the backlog, without implementing them. |
+| `/tasker stories` or `/tasker start ORD-1` | Pick a story. Resume its open changeset or decompose it on demand. |
+| `/tasker start ORD-1 <scope>` | Start a separate deliverable under that story. |
+| `/tasker history [ORD-1]`, `/tasker resume ORD-R1` | Review or select older changesets. Send a continuation to work on the selected one. |
+| `/tasker show`, `/tasker compact`, `/tasker hide` | Inspect the plan, minimize the widget or hide it. |
+| `/tasker fresh [ORD-R1]` | Open a clean Pi session with a selection and a proposed continuation in the editor. Review and send it. |
+| `/tasker fact <text and source>`, `/tasker facts [query]` | Save or search concise, verifiable information. |
+| `/tasker decide <choice> \| <reason>`, `/tasker decisions [query]`, `/tasker accept ORD-D1` | Propose, inspect and explicitly approve decisions. |
+| `/tasker web` | Open the local UI and choose Changesets in the project. |
+| `/tasker off`, `/tasker on` | Pause or resume tracking in this session. Set `PI_TASKER=0` before launching Pi to disable the extension entirely. |
+
+Use one changeset per independently deliverable result. Storage, HTTP behavior and tests usually belong to the same one. A story may span several changesets. Finishing the steps does not accept a story, tick its criteria or commit any code. A changeset is an ordinary plan resource tagged `changeset`, connected to tasks via `implements` and optionally to a story via `subtask_of`. Facts are active references tagged `fact`. Decisions follow their actual status, including replacements.
+
+```sh
+# Existing ORD project. Use the actual IDs printed by these commands.
+tasker create task "List orders" --type story -p ORD --acceptance-criterion "Newest order first"
+tasker changeset create "Orders API" --story ORD-1 --brief "Newest first. Preserve existing pagination." --step "Read model and tests" --step "HTTP contract and verification" --after 2:1
+tasker changeset list -p ORD
+tasker changeset list --story ORD-1
+tasker changeset show ORD-R1 -o json
+tasker changeset facts -p ORD
+```
+
+`--after 2:1` makes step 2 wait for step 1. Plan creation allocates the resource and steps together under the existing project lock. Use `--if-revision` for a story already read by a caller and `--decision` to link an additional decision. `changeset list` includes historical and archived plans. `show` includes the brief, latest progress per step, dependencies, relevant decisions and linked facts.
+
+### Project and context boundaries
+
+Tasker resolves `TASKER_ROOT`, an existing workspace `.tasker`, the configured root or the default in that order. With multiple projects, set `TASKER_PROJECT` explicitly to the desired prefix. Without an explicit selection the extension uses the containing project, a single workspace project or an isolated prefix derived from the canonical workspace path. In a shared root it creates that last project only at the first write. For a portable shared board run `tasker init --name Orders --prefix ORD` in the repository and version the board deliberately.
+
+- At most one Tasker schema is selected for implementation, story planning or lookups. The widget reads local state. No status polling prompts, autonomous session resets or per-step summary requests are scheduled.
+- Use the existing conversation during implementation. A completion records a short contract plus observed file paths and recognized checks. Direct test commands work best. Shell pipelines and edits outside Pi may be invisible. A failed observed check blocks completion until resolved. An interrupted edited step can be checkpointed at agent end. A process killed before that event may lose this last note.
+- During a fresh continuation Tasker selects the goal, current step, criteria, accepted decisions, relevant progress and facts within 1,200 characters. The local Pi selection can carry a short filtered request excerpt. The board contains authored summaries. User messages and other tools stay intact when older paired tracker calls are removed from the model view. Excess planning-only `reasoning_content` from local Strata Qwen is also omitted from that view. Session history is unchanged.
+- The model can propose decisions via Tasker. User approval is a separate command. This is a workflow boundary. Pi retains its own shell permissions. Avoid secrets in prompts and shared boards, and verify decisions against the current requirements.
 
 ## Live board in Claude Code
 
@@ -307,9 +371,9 @@ The child serves only embedded offline assets and an allowlisted same-origin API
 
 Native recursive filesystem notifications are debounced invalidation hints only; late-created projects and referenced files are covered, and every project hint uses its configured prefix. UI quick edits require an existing Tasker actor and exact `if_revision`; task content/state/assignment/acceptance/context and existing managed, non-archived research are editable. Successful quick edits preserve unrelated dirty forms and show a stale-data notice instead of forcing a refresh. Referenced resources, decisions, workflow, dependencies, relations, history, and `PROJECT.md` remain read-only. Normal Tasker commands neither auto-start nor require the UI.
 
-## Tutorial: autonomous Pi agent workflow
+## Tutorial: manual agent workflow with the CLI
 
-This tutorial is the operating protocol for a Pi agent arriving with no Tasker context. Tasker is designed around a short loop:
+The native Pi extension manages this flow automatically. Use this tutorial for agents working with the CLI directly.
 
 ```text
 discover -> identify -> inspect -> claim -> implement -> report -> verify -> complete
@@ -1011,6 +1075,7 @@ tasker validate -p APP -o json
 mise run fmt
 mise run clippy
 mise run test
+mise run test-pi   # Node 24+ and the local debug CLI in a temporary board
 mise run check
 mise run build
 ```
