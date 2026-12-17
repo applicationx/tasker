@@ -41,6 +41,17 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
+      - name: Set up Node for Pi and board tests
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Test Pi integration and board against the release build
+        env:
+          PI_TASKER_BIN: ${{ github.workspace }}/target/release/tasker
+        run: node --test tests/board.mjs pi-tasker/tests/workflow.test.mjs
+
   coverage:
     name: Measure test coverage
     runs-on: ubuntu-latest

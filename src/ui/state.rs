@@ -419,8 +419,76 @@ fn validate_state(state: &RuntimeState) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::root_fingerprint;
-    use std::path::Path;
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn only_the_matching_launch_receives_a_startup_error() {
+        let temp = TempDir::new().unwrap();
+        let paths = RuntimePaths {
+            lifecycle_lock: temp.path().join("lifecycle.lock"),
+            instance_lock: temp.path().join("instance.lock"),
+            state: temp.path().join("state.json"),
+            launch_error: temp.path().join("launch-error.json"),
+        };
+        paths.ensure_lock_files().unwrap();
+        paths.write_launch_error("first", &AppError::input("invalid root"));
+        assert!(paths.read_launch_error("next").is_none());
+        let report = paths.read_launch_error("first").unwrap();
+        assert_eq!(report.code, "invalid_input");
+        assert_eq!(report.message, "invalid root");
+        paths.clear_transient();
+        assert!(!paths.launch_error.exists());
+        assert!(paths.lifecycle_lock.is_file());
+        assert!(paths.instance_lock.is_file());
+    }
+
+    #[test]
+    fn runtime_paths_reject_files_as_directories_and_directories_as_locks() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("ui");
+        assert_eq!(
+            verify_secure_directory(&path).unwrap_err().code,
+            "ui_runtime_insecure"
+        );
+        fs::write(&path, "custom").unwrap();
+        assert_eq!(
+            verify_secure_directory(&path).unwrap_err().code,
+            "ui_runtime_insecure"
+        );
+        assert_eq!(
+            create_secure_directory(&path).unwrap_err().code,
+            "ui_runtime_insecure"
+        );
+        assert_eq!(
+            open_lock(temp.path()).unwrap_err().code,
+            "ui_runtime_insecure"
+        );
+        assert_eq!(
+            open_lock(&path.join("instance.lock")).unwrap_err().code,
+            "ui_runtime_insecure"
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), "custom");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_directory_is_private_even_when_reusing_an_existing_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("ui");
+        fs::create_dir(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            verify_secure_directory(&path).unwrap_err().code,
+            "ui_runtime_insecure"
+        );
+        create_secure_directory(&path).unwrap();
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
 
     #[test]
     fn root_fingerprint_preserves_native_path_identity() {
@@ -435,6 +503,11 @@ mod tests {
     fn root_fingerprint_uses_non_utf8_bytes_without_loss() {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
+        let invalid = Path::new(OsStr::from_bytes(b"root-\xff"));
+        assert_eq!(
+            RuntimePaths::prepare(invalid).unwrap_err().code,
+            "ui_root_unavailable"
+        );
         assert_ne!(
             root_fingerprint(Path::new(OsStr::from_bytes(b"root-\xff"))),
             root_fingerprint(Path::new(OsStr::from_bytes(b"root-\xfe")))

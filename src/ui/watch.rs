@@ -266,3 +266,51 @@ fn relevant_path(root: &Path, path: &Path) -> bool {
         )
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn polling_keeps_the_ui_available_when_native_watching_fails() {
+        let root = TempDir::new().unwrap();
+        let (guard, warnings) = poll_fallback(
+            root.path(),
+            "native watcher unavailable".to_string(),
+            Arc::new(ChangeSignal::new()),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        assert_eq!(guard.mode(), "poll");
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("native watcher unavailable"));
+    }
+
+    #[test]
+    fn temporary_files_are_quiet_and_a_removed_root_requests_shutdown() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        let changes = ChangeSignal::new();
+        let shutdown = AtomicBool::new(false);
+        let batch = BTreeSet::from([
+            root.join(".tasker-root.lock"),
+            root.join("demo/.tasker.lock"),
+            root.join("demo/.tasker-transactions/save.json"),
+        ]);
+        assert!(handle_paths(batch, root, &changes, &shutdown));
+        assert_eq!(changes.wait(0, Duration::ZERO, &shutdown).reason, "ready");
+        assert!(!shutdown.load(Ordering::Acquire));
+
+        let removed = root.to_path_buf();
+        temp.close().unwrap();
+        assert!(!handle_paths(
+            BTreeSet::new(),
+            &removed,
+            &changes,
+            &shutdown
+        ));
+        assert!(shutdown.load(Ordering::Acquire));
+        assert_eq!(changes.generation(), 0);
+    }
+}

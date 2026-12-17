@@ -1981,6 +1981,7 @@ fn pi_install_embeds_every_module_and_preserves_local_edits() {
         "context",
         "profile",
         "research",
+        "models",
         "planning",
         "scope",
         "session",
@@ -2020,4 +2021,107 @@ fn pi_install_embeds_every_module_and_preserves_local_edits() {
         std::fs::read_to_string(agent.join("skills/tasker/SKILL.md")).unwrap(),
         "local"
     );
+}
+
+#[test]
+fn pi_bootstrap_respects_a_custom_profile_and_preserves_its_configuration() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let profile = root.join("my profile");
+    let other = root.join("other");
+    std::fs::create_dir(&profile).unwrap();
+    let settings = profile.join("tasker-models.json");
+    let original = r#"{"code":"current:medium"}"#;
+    std::fs::write(&settings, original).unwrap();
+    let call = |args: &[&str]| {
+        let out = Command::new(bin())
+            .args(args)
+            .args(["-o", "json"])
+            .env("TASKER_ROOT", root)
+            .env("TASKER_CONFIG_DIR", root.join("config"))
+            .env("PI_CODING_AGENT_DIR", &profile)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+
+    let skill = ["skill", "install", "--agent", "pi"];
+    assert_eq!(call(&skill)["file_count"], 2);
+    let installer = profile.join("skills/tasker/scripts/setup.mjs");
+    let script = std::fs::read_to_string(&installer).unwrap();
+    assert_eq!(
+        script,
+        include_str!("../skills/pi/tasker/scripts/setup.mjs")
+    );
+    assert!(script.contains(env!("CARGO_PKG_VERSION")));
+    assert!(!profile.join("extensions").exists());
+    assert_eq!(call(&skill)["written"], false);
+    assert_eq!(call(&["pi", "install"])["replaced"], false);
+    assert_eq!(call(&["pi", "install", "--check"])["written"], false);
+    assert!(profile.join("extensions/tasker/models.ts").is_file());
+    assert!(
+        profile
+            .join("skills/programmer-researcher/SKILL.md")
+            .is_file()
+    );
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), original);
+    assert!(!profile.join("mcp.json").exists());
+
+    let path = other.to_str().unwrap();
+    call(&["pi", "install", "--extension-only", "--agent-dir", path]);
+    assert!(other.join("extensions/tasker/index.ts").is_file());
+    assert!(!other.join("skills").exists());
+    assert!(!other.join("tasker-models.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn pi_install_refuses_linked_files_and_directories_before_writing_other_files() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let external = root.join("separate");
+    let custom = external.join("index.ts");
+    std::fs::create_dir(&external).unwrap();
+    std::fs::write(&custom, "custom").unwrap();
+    for linked_folder in [true, false] {
+        let profile = root.join(if linked_folder {
+            "with_dir"
+        } else {
+            "with_file"
+        });
+        let extension = profile.join("extensions/tasker");
+        std::fs::create_dir_all(extension.parent().unwrap()).unwrap();
+        if linked_folder {
+            symlink(&external, &extension).unwrap();
+        } else {
+            std::fs::create_dir(&extension).unwrap();
+            symlink(&custom, extension.join("index.ts")).unwrap();
+        }
+        let args = [
+            "pi",
+            "install",
+            "--agent-dir",
+            profile.to_str().unwrap(),
+            "--force",
+            "-o",
+            "json",
+        ];
+        let error = fail(root, &args).1;
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("linked")
+        );
+        assert!(!extension.join("package.json").exists());
+        assert!(!profile.join("skills").exists());
+        assert_eq!(std::fs::read_to_string(&custom).unwrap(), "custom");
+    }
 }

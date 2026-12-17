@@ -383,6 +383,37 @@ fn ui_help_lifecycle_concurrency_and_transient_state_contract() {
 }
 
 #[test]
+fn ui_status_rejects_stale_root_and_instance_identities_without_replacing_the_server() {
+    let fixture = Fixture::new();
+    let ui = fixture.start();
+    let path = fixture.state_path();
+    let original = fs::read(&path).unwrap();
+    let state: Value = serde_json::from_slice(&original).unwrap();
+    for (field, value, code) in [
+        ("port", json!(0), "ui_state_corrupt"),
+        ("root_fingerprint", json!("other-root"), "ui_state_corrupt"),
+        (
+            "instance_id",
+            json!("stale-instance"),
+            "ui_instance_unreachable",
+        ),
+    ] {
+        let mut stale = state.clone();
+        stale[field] = value;
+        fs::write(&path, serde_json::to_vec(&stale).unwrap()).unwrap();
+        let status = fixture.run(&["ui", "status", "-o", "json"]);
+        fs::write(&path, &original).unwrap();
+        assert_eq!(status.status.code(), Some(4), "{field}");
+        let failure: Value = serde_json::from_slice(&status.stderr).unwrap();
+        assert_eq!(failure["error"]["code"], code, "{field}");
+    }
+    let status = fixture.ok(&["ui", "start", "-o", "json"]);
+    assert_eq!(status["changed"], false);
+    assert_eq!(status["instance_id"], state["instance_id"]);
+    assert_eq!(status["port"], ui.port);
+}
+
+#[test]
 fn ui_instances_are_isolated_by_canonical_projects_root() {
     let first = Fixture::new();
     let mut second = Fixture::new();

@@ -443,3 +443,26 @@ pub fn write_launch_failure(root: &Path, launch_id: &str, error: &AppError) {
         paths.write_launch_error(launch_id, error);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_http_response;
+
+    #[test]
+    fn lifecycle_rejects_damaged_responses_and_keeps_the_entire_body() {
+        for response in [
+            b"HTTP/1.1 200 OK\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nServer: \xff\r\n\r\n",
+            b"HTTP/1.1 unknown\r\n\r\n",
+        ] {
+            assert_eq!(
+                parse_http_response(response).unwrap_err().code,
+                "ui_instance_unreachable"
+            );
+        }
+        let response = b"HTTP/1.1 503 Busy\r\nContent-Length: 6\r\n\r\na\r\n\r\nb";
+        let (status, body) = parse_http_response(response).unwrap();
+        assert_eq!(status, 503);
+        assert_eq!(body, b"a\r\n\r\nb");
+    }
+}
