@@ -30,19 +30,21 @@ function supported() {
   const info = run(binary, ["--version"]).trim();
   if (!/^tasker \d+\.\d+\.\d+/.test(info)) throw new Error("Unrecognized tasker binary.");
   const parts = info.split(" ")[1].split(".").map(Number);
-  return parts[0] > 0 || parts[1] > 1 || (parts[1] === 1 && parts[2] >= 1);
+  const required = version.split(".").map(Number);
+  for (const [i, minimum] of required.entries()) {
+    if (parts[i] !== minimum) return parts[i] > minimum;
+  }
+  return true;
 }
 
 function install() {
   if (args.has("--check")) throw new Error("Missing Tasker " + version + " or newer. Run setup.mjs without --check to install from AppX Nexus.");
   if (process.env.PI_TASKER_BIN) throw new Error("Update the selected PI_TASKER_BIN or unset it before installing.");
   const cargoEnv = { ...env, CARGO_REGISTRIES_APPX_INDEX: index };
+  // Respect Cargo's registry and global providers unless a process token was supplied.
   if (process.env.CARGO_REGISTRIES_APPX_TOKEN) {
     cargoEnv.CARGO_REGISTRIES_APPX_TOKEN = process.env.CARGO_REGISTRIES_APPX_TOKEN;
     cargoEnv.CARGO_REGISTRIES_APPX_CREDENTIAL_PROVIDER = "cargo:token";
-  } else if (!cargoEnv.CARGO_REGISTRIES_APPX_CREDENTIAL_PROVIDER) {
-    cargoEnv.CARGO_REGISTRIES_APPX_CREDENTIAL_PROVIDER = windows ? "cargo:wincred" :
-      process.platform === "darwin" ? "cargo:macos-keychain" : "cargo:libsecret";
   }
   console.log("Installing Tasker", version, "from the AppX Nexus Cargo group using mise.");
   run(mise, ["exec", "rust@stable", "--", "cargo", "install", "--locked", "--registry", "appx",
