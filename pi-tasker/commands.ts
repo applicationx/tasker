@@ -1,26 +1,72 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { current, finished, line, type Plan } from "./tasker.ts";
-import { entry, type Session } from "./session.ts";
+import { available, current, finished, line, type Plan } from "./tasker.ts";
+import { carry, entry } from "./scope.ts";
+import { summarize } from "./summary.ts";
+import { planmode } from "./planning.ts";
+import type { Session } from "./session.ts";
 
-const actions = [
-  ["show", "Visa alla steg"], ["history", "Öppna ett changeset"], ["fresh", "Ny Pi-session med samma plan"],
-  ["stories", "Välj en user story"], ["decisions", "Läs beslut"], ["facts", "Sök fakta"],
-  ["compact", "Minimera listan"], ["hide", "Dölj listan"], ["web", "Öppna Tasker i webbläsaren"],
-  ["help", "Visa kommandon"],
-];
+const options = {
+  plan: "Utred målet med frågor före godkännande",
+  breakdown: "Undersök och spara väntande steg",
+  implement: "Planera och börja koda direkt",
+  run: "Välj story, changeset eller ett steg i trädet",
+  stories: "Välj en story eller skapa backlogg",
+  start: "Starta en story med ID",
+  show: "Visa steg, kontroller och beslut",
+  history: "Välj ett tidigare changeset",
+  summarize: "Sammanfatta changeset, story eller steg med Git och kontroller",
+  resume: "Välj ett changeset med ID",
+  fresh: "Öppna ny session med överlämning",
+  facts: "Sök fakta",
+  fact: "Spara en uppgift med källa",
+  decisions: "Läs beslut",
+  decide: "Föreslå beslut och ange skäl",
+  accept: "Granska och godkänn ett beslut",
+  compact: "Minimera listan",
+  hide: "Dölj listan",
+  web: "Öppna Tasker i webbläsaren",
+  off: "Pausa Tasker i sessionen",
+  on: "Aktivera Tasker i sessionen",
+  help: "Visa kommandon",
+};
+const planning = {
+  "plan show": "Granska utkastet",
+  "plan approve": "Spara utkast och godkänn beslut utan att starta kodning",
+  "plan cancel": "Avbryt planläget",
+};
+const commands = Object.keys(options);
+const promptCommands = ["plan", "breakdown", "implement", "start", "resume", "fact", "decide", "accept"];
 
-export const commands = ["plan", "stories", "start", "history", "resume", "show", "fresh", "facts", "fact",
-  "decisions", "decide", "accept", "compact", "hide", "web", "off", "on", "help"];
+export function completions(prefix: string, dialog?: Session["dialog"]) {
+  const values = dialog ? { ...planning, help: options.help } : options;
+  const matches = Object.entries(values)
+    .filter(([name]) => name.startsWith(prefix.toLowerCase()) && (name !== "plan approve" || dialog?.draft))
+    .map(([value, description]) => ({ value, label: value, description }));
+  return matches.length ? matches : null;
+}
 
 const help = [
-  "/tasker plan <uppdrag>  ·  ett nytt changeset",
-  "/tasker stories [mål]  ·  visa eller planera backloggen",
-  "/tasker start <story-id> [avgränsning]  ·  starta eller fortsätt",
-  "/tasker history [story-id]  ·  /tasker resume <plan-id>",
-  "/tasker fresh [plan-id]  ·  ny session med överlämning",
-  "/tasker fact <uppgift med källa>  ·  /tasker facts [sökord]",
-  "/tasker decide <beslut> | <skäl>  ·  /tasker decisions [sökord]  ·  /tasker accept <id>",
-  "/tasker show · compact · hide · web · off · on",
+  "Planera",
+  "  /tasker plan <mål>  ·  undersök och ställ följdfrågor",
+  "  /tasker plan show  ·  visa förslaget",
+  "  /tasker plan approve  ·  spara och godkänn beslutet",
+  "  /tasker plan cancel  ·  avbryt planläget",
+  "  /tasker breakdown <uppdrag>  ·  spara väntande steg",
+  "  /tasker stories [mål]  ·  välj en story eller skapa backlogg",
+  "Arbeta",
+  "  /tasker implement <uppdrag>  ·  planera och börja koda",
+  "  /tasker run  ·  välj i trädet   /tasker run <plan-id>  ·  kör direkt",
+  "  /tasker start <story-id> [avgränsning]  ·  starta eller fortsätt",
+  "  /tasker history [story-id]  ·  /tasker resume <plan-id>",
+  "  /tasker fresh [plan-id]  ·  ny session med överlämning",
+  "  /tasker summarize [id]  ·  arbete, kontroller, beslut och commits",
+  "Fakta och beslut",
+  "  /tasker fact <uppgift med källa>  ·  /tasker facts [sökord]",
+  "  /tasker decide <beslut> | <skäl>  ·  /tasker decisions [sökord]",
+  "  /tasker accept <besluts-id>  ·  granska och godkänn",
+  "Visa",
+  "  /tasker show  ·  /tasker compact  ·  /tasker hide  ·  /tasker web",
+  "  /tasker off  ·  /tasker on  ·  /tasker help",
 ].join("\n");
 
 async function select<T>(ctx: ExtensionCommandContext, title: string, rows: T[], render: (row: T) => string) {
@@ -50,22 +96,27 @@ function inspect(ctx: ExtensionCommandContext, plan: Plan) {
   ctx.ui.notify([
     plan.id + " · " + line(plan.title),
     ...(plan.brief ? [line(plan.brief, 600)] : []),
-    ...plan.items.map(t => `${t.id}  ${line(t.state)}  ${line(t.header)}${t.blocked_by.length ? " ← " + t.blocked_by.join(", ") : ""}`),
+    ...plan.items.map(t => `${t.id}  ${line(t.state)}  ${line(t.header)}${t.blocked_by.length ? " ← " + t.blocked_by.join(", ") : ""}${t.expectation ? "\n  " + line(t.expectation, 200) : ""}`),
     ...plan.decisions.map(d => `${d.id}  ${d.status}  ${line(d.title)}`),
     ...plan.references.map(f => `${f.id}  ${line(f.title)}`),
   ].join("\n"), "info");
 }
 
 export async function command(s: Session, ctx: ExtensionCommandContext, args: string) {
-  let [op, ...rest] = args.trim().split(/\s+/);
-  const value = rest.join(" ");
+  const [first, ...rest] = args.trim().split(/\s+/);
+  let op = first;
+  const value = args.trim().slice(op.length).trim();
   const b = s.board;
   if (!op) {
-    const selection = await select(ctx, "Tasker", actions, row => row[1]);
+    const rows = completions("", s.dialog) || [];
+    const selection = await select(ctx, "Tasker", rows, row => row.value + "  ·  " + row.description);
     if (!selection) return;
-    op = selection[0];
+    if (promptCommands.includes(selection.value)) return ctx.ui.setEditorText("/tasker " + selection.value + " ");
+    return command(s, ctx, selection.value);
   }
   if (op === "help" || !commands.includes(op)) return ctx.ui.notify(help, "info");
+  if (op === "plan") return planmode(s, ctx, value);
+  if (s.dialog) throw new Error("Avsluta planläget med /tasker plan approve eller /tasker plan cancel först.");
   if (op === "off" || op === "on") {
     s.enabled = op === "on";
     s.save();
@@ -78,15 +129,44 @@ export async function command(s: Session, ctx: ExtensionCommandContext, args: st
     s.save();
     return s.draw(ctx);
   }
-  if ((op === "plan" || op === "stories") && value) {
+  if ((op === "implement" || op === "stories" || op === "breakdown") && value) {
     if (!ctx.isIdle()) throw new Error("Vänta tills Pi är klar med nuvarande steg.");
-    s.request = { mode: op };
-    s.pi.sendUserMessage(op === "plan" ? value : "Planera user stories i backloggen. " + value);
+    s.request = { mode: op === "implement" ? "plan" : op };
+    s.pi.sendUserMessage(op === "stories" ? "Planera user stories i backloggen. " + value : value);
     return;
   }
-  if (op === "plan") return ctx.ui.notify(help, "info");
+  if (op === "implement" || op === "breakdown") return ctx.ui.notify(help, "info");
   if (!await b.open(["fact", "decide"].includes(op))) {
     return ctx.ui.notify("Inget projekt ännu. Använd /tasker plan <uppdrag> eller /tasker stories <mål>.", "info");
+  }
+  if (op === "summarize") {
+    const id = value || s.plan?.id;
+    if (!id) {
+      const row = await paged(ctx, "Sammanfatta changeset · " + b.prefix,
+        offset => b.history(undefined, 26, offset), r => r.id + " · " + line(r.title));
+      if (!row) return;
+      return ctx.ui.notify(await summarize(b, row.id), "info");
+    }
+    return ctx.ui.notify(await summarize(b, id), "info");
+  }
+  if (op === "run") {
+    if (!ctx.isIdle()) throw new Error("Vänta tills Pi är klar med nuvarande steg.");
+    const choice = value ? { plan: value } : await s.pick(ctx);
+    if (!choice) return;
+    if ("story" in choice) return command(s, ctx, "start " + choice.story);
+    const plan = await b.show(choice.plan);
+    if (finished(plan)) throw new Error("Planen är redan avslutad.");
+    const next = available(plan, choice.step);
+    if (!next || (choice.revision !== undefined && next.revision !== choice.revision)) {
+      throw new Error("Steget är ändrat, tilldelat eller blockerat. Kontrollera /tasker run igen.");
+    }
+    s.select(ctx, plan);
+    s.restored = true;
+    s.request = { mode: "continue", only: choice.step, revision: choice.revision };
+    s.pi.sendUserMessage(choice.step
+      ? "Genomför och verifiera endast " + choice.step + " i " + plan.id + ". Stanna efter det steget."
+      : "Implementera planen " + plan.id + ". Fortsätt från aktuellt steg och verifiera hela uppdraget.");
+    return;
   }
   if (op === "web") {
     const { url } = await b.web();
@@ -127,7 +207,9 @@ export async function command(s: Session, ctx: ExtensionCommandContext, args: st
     if (!chosen) return;
     const plan = await b.show(chosen);
     if (op === "fresh") {
-      const pointer = { ...s.pointer(), plan: plan.id, focus: s.focusOf(ctx, plan.id), display: "list" };
+      const selected = s.selectionOf(ctx, plan.id);
+      const pointer = { ...s.pointer(), plan: plan.id, focus: selected?.focus,
+        scope: carry(ctx, selected?.scope || {}), display: "list" };
       await ctx.newSession({
         parentSession: ctx.sessionManager.getSessionFile(),
         setup: async manager => { manager.appendCustomEntry(entry, pointer); },

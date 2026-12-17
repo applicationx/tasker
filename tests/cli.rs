@@ -1530,6 +1530,8 @@ fn changeset_lifecycle_and_fact_visibility() {
     for args in [
         vec!["--step", "API", "--after", "1:2"],
         vec!["--step", "Storage", "--step", "  "],
+        vec!["--step", "A", "--step", "B", "--expect", "Only one check"],
+        vec!["--step", "A", "--expect", "  "],
     ] {
         let mut command = vec!["changeset", "create", "Bad", "-p", "DEM", "-o", "json"];
         command.extend(args);
@@ -1553,6 +1555,10 @@ fn changeset_lifecycle_and_fact_visibility() {
             "Storage",
             "--step",
             "HTTP",
+            "--expect",
+            "Records persist",
+            "--expect",
+            "GET returns orders",
             "--after",
             "2:1",
             "-o",
@@ -1563,6 +1569,9 @@ fn changeset_lifecycle_and_fact_visibility() {
     assert_eq!(created["tasks"][1]["id"], "DEM-2");
     let show = || ok(root, &["changeset", "show", "DEM-R1", "-o", "json"]);
     assert_eq!(show()["brief"], "Return orders newest first");
+    assert_eq!(show()["items"][0]["expectation"], "Records persist");
+    assert_eq!(show()["items"][0]["remaining"], 1);
+    assert_eq!(show()["items"][1]["expectation"], "GET returns orders");
     assert_eq!(show()["items"][1]["blocked_by"][0], "DEM-1");
     ok(root, &["claim", "DEM-1", "--as", "worker", "-o", "json"]);
     assert_eq!(show()["active"], 1);
@@ -1579,6 +1588,11 @@ fn changeset_lifecycle_and_fact_visibility() {
             "json",
         ],
     );
+    ok(
+        root,
+        &["acceptance", "check", "DEM-1", "AC-1", "-o", "json"],
+    );
+    assert_eq!(show()["items"][0]["remaining"], 0);
     ok(root, &["transition", "DEM-1", "done", "-o", "json"]);
     ok(
         root,
@@ -1959,7 +1973,14 @@ fn pi_install_embeds_every_module_and_preserves_local_edits() {
         "checkpoint",
         "commands",
         "context",
+        "profile",
+        "research",
+        "planning",
+        "scope",
         "session",
+        "git",
+        "summary",
+        "run-tree",
         "widget",
         "tool",
         "index",
@@ -1967,6 +1988,11 @@ fn pi_install_embeds_every_module_and_preserves_local_edits() {
         assert!(agent.join(format!("extensions/tasker/{name}.ts")).is_file());
     }
     assert!(agent.join("skills/tasker/scripts/setup.mjs").is_file());
+    assert!(
+        agent
+            .join("skills/programmer-researcher/SKILL.md")
+            .is_file()
+    );
     assert_eq!(ok(root, &verify)["written"], false);
     std::fs::write(agent.join("extensions/tasker/widget.ts"), "custom").unwrap();
     assert_eq!(fail(root, &verify).1["error"]["code"], "skill_exists");

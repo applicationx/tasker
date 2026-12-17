@@ -131,13 +131,24 @@ pub fn pi_command(command: &PiCommand) -> Result<Value> {
         "checkpoint.ts",
         "commands.ts",
         "context.ts",
+        "profile.ts",
+        "research.ts",
+        "planning.ts",
+        "scope.ts",
         "session.ts",
         "tool.ts",
+        "git.ts",
+        "summary.ts",
+        "run-tree.ts",
         "widget.ts",
         "index.ts"
     );
     if !*extension_only {
         files.extend(pi_skill(&base.join("skills/tasker")));
+        files.push((
+            base.join("skills/programmer-researcher/SKILL.md"),
+            include_str!("../skills/pi/programmer-researcher/SKILL.md"),
+        ));
     }
     let mut result = write_bundle(&files, *force, *check)?;
     result["extension"] = json!(target.join("index.ts"));

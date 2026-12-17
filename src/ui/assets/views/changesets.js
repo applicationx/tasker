@@ -117,14 +117,18 @@ function planDetails(ctx, plan, decisions) {
   const total = plan.items.length;
   const rows = plan.items.map(({ task, done, active, blocked }) => {
     const progress = task.context?.findLast(entry => entry.kind === "progress");
+    const [proof, evidence] = (progress?.message || "").split(/\r?\nGit-Base: /);
+    const commits = [...(evidence || "").matchAll(/^Git-Commit: ([a-f0-9]{40}(?:[a-f0-9]{24})?)$/gm)].map(m => m[1].slice(0, 12));
     const symbol = done ? "✓" : active ? "●" : blocked.length ? "◇" : "○";
     return el("li", {},
       el("a", { className: `cs-step${done ? " is-done" : active ? " is-active" : ""}`, href: taskHref(ctx.prefix, task.id) },
         el("span", { className: "cs-symbol", "aria-hidden": "true", text: symbol }),
         el("span", { className: "cs-copy" },
           el("span", { className: "cs-head" }, el("span", { className: "cs-id", text: task.id }), task.header),
+          (task.acceptance_criteria || []).map(check => el("span", { className: "cs-proof", text: (check.completed ? "✓ " : "□ ") + check.text })),
           blocked.length ? el("span", { className: "cs-block", text: `Waiting for ${blocked.join(", ")}` }) : null,
-          progress ? el("span", { className: "cs-proof", text: progress.message }) : null,
+          proof ? el("span", { className: "cs-proof", text: proof }) : null,
+          commits.length ? el("span", { className: "cs-proof", text: "Git · " + commits.join(" · ") }) : null,
         ),
         statusBadge(ctx.snapshot, task.state),
       ),

@@ -3,6 +3,8 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
 import { current, finished, line, type Plan } from "./tasker.ts";
 import { normalizeInput, status, storyBrief, toolFor } from "./context.ts";
+import { proposal, review, type Proposal } from "./planning.ts";
+import { page } from "./scope.ts";
 import type { Session } from "./session.ts";
 
 const common = {
@@ -16,6 +18,22 @@ const params = Type.Object({
   steps: Type.Optional(Type.Array(Type.String(), { maxItems: 24 })),
   after: Type.Optional(Type.Array(Type.String(), { description: "Step dependencies e.g. 2:1.", maxItems: 60 })),
 });
+const preview = Type.Object({
+  title: Type.String({ maxLength: 120 }), scope: Type.String({ maxLength: 250 }),
+  outside: Type.String({ maxLength: 145, description: "Explicit exclusions." }),
+  decision: Type.String({ maxLength: 135, description: "Only the agreed choice." }),
+  reason: Type.String({ maxLength: 240 }),
+  kind: Type.String({ enum: ["steps", "stories"] }),
+  outcomes: Type.Array(Type.Object({
+    title: Type.String({ maxLength: 140 }), check: Type.String({ maxLength: 200, description: "Observable acceptance." }),
+  }), {minItems: 1, maxItems: 12}),
+}, {additionalProperties: false});
+const breakdown = Type.Object({
+  text: Type.String({ description: "Deliverable title." }),
+  brief: Type.String({ description: "One line, constraints and acceptance checks. Max 600 characters." }),
+  steps: Type.Array(Type.String({maxLength: 140}), {minItems: 1, maxItems: 24}),
+  after: params.properties.after,
+});
 const backlog = Type.Object({
   ...common, action: Type.String({ enum: ["stories", "story", "decision", "fact", "recall"] }),
   stories: Type.Optional(Type.Array(Type.Object({
@@ -27,6 +45,8 @@ const memory = Type.Object({
 });
 type Input = Static<typeof params> & Static<typeof backlog>;
 const definitions = [
+  { name: "tasker_scope", parameters: preview, description: "Preview agreed scope for the user. Creates no records. No implementation." },
+  { name: "tasker_breakdown", parameters: breakdown, description: "Save one proposed changeset after inspecting the project. Implementation waits for the user." },
   { name: "tasker", parameters: params,
     description: "plan(text,brief,steps) starts work. done(text) records evidence on the current step and advances. note(text) for blockers. add(text) if missing. decision proposes." },
   { name: "tasker_stories", parameters: backlog,
@@ -50,6 +70,12 @@ function overview(plan: Plan) {
 
 async function act(s: Session, ctx: ExtensionToolContext, p: Input, signal?: AbortSignal): Promise<string> {
   const b = s.board;
+  if (s.mode === "breakdown" && (!s.inspected || p.action !== "plan")) {
+    throw new Error("Inspect the project using read, ls or grep before proposing steps.");
+  }
+  if (s.only && (current(s.plan)?.id !== s.only || ["start", "add", "plan"].includes(p.action))) {
+    throw new Error("Only the selected step may be worked on. Do not advance to other steps.");
+  }
   const text = p.text || "";
   const id = p.id?.toUpperCase();
   if (s.mode === "stories" && !["stories", "story", "decision", "fact", "recall", "history"].includes(p.action)) {
@@ -65,6 +91,7 @@ async function act(s: Session, ctx: ExtensionToolContext, p: Input, signal?: Abo
     throw new Error("Use only the supplied step. Verify the deliverable in project files.");
   }
   if (working && s.plan && finished(s.plan) && ["done", "note", "recall", "start"].includes(p.action)) return status(s.plan);
+  if (s.mode === "breakdown" && s.plan) return "Plan already saved. Summarize and stop.";
   if (p.action === "plan" && s.plan) return "Plan already selected. " + status(s.plan);
   if (!await b.open(["plan", "stories", "decision", "fact"].includes(p.action))) return "No Tasker project yet.";
   if (s.story && s.mode === "plan" && !s.plan && p.action !== "plan") {
@@ -74,11 +101,13 @@ async function act(s: Session, ctx: ExtensionToolContext, p: Input, signal?: Abo
   switch (p.action) {
     case "plan": {
       if (!p.steps?.length || !text) throw new Error("Use text for the goal and steps for task titles.");
+      if (s.story && !s.inspected) throw new Error("Read the current project files before planning this story.");
       const parent = s.story?.id;
       if (id && !parent) throw new Error("Use a standalone plan without id. Only the user selects a story.");
       if (s.story && id && s.story.id !== id) throw new Error("Use the selected story.");
       const plan = await b.plan(text, p.steps, p.after || [], parent, signal, p.brief);
       s.select(ctx, plan, true, s.pendingFocus);
+      if (s.mode === "breakdown") return plan.id + " saved with " + plan.total + " pending steps. Show the plan and stop. User can run /tasker run " + plan.id;
       s.select(ctx, await b.start(plan, undefined, signal));
       return status(s.plan!);
     }
@@ -107,6 +136,7 @@ async function act(s: Session, ctx: ExtensionToolContext, p: Input, signal?: Abo
       return `Fact ${fact.id} saved.`;
     }
     case "recall": {
+      if (working && id === "SCOPE" && s.plan) return page(ctx, s.scope, text, s.viewed);
       if (working && id && s.story?.id === id) {
         const first = Math.max(0, Number.parseInt(text, 10) - 1 || 0);
         const open = s.story.acceptance_criteria.filter(c => !c.completed);
@@ -150,7 +180,11 @@ async function act(s: Session, ctx: ExtensionToolContext, p: Input, signal?: Abo
       throw new Error("Inspect or verify the actual work first. The plan itself is not evidence.");
     }
     const note = s.checkpoint.summary(text, done);
-    s.select(ctx, await b.progress(plan, step.id, note, done, signal));
+    s.select(ctx, await b.progress(plan, step.id, note, done, signal, {
+      only: Boolean(s.only), checked: !!s.checkpoint.checks.size && !s.checkpoint.failed,
+      git: await s.git?.checkpoint(step.id, s.checkpoint.files),
+    }));
+    if (s.only && done) return s.only + " recorded. Stop here. No further work.";
     if (!done) { s.checkpoint.edited = false; s.checkpoint.checked = false; }
   }
   const next = s.plan!;
@@ -163,7 +197,7 @@ async function act(s: Session, ctx: ExtensionToolContext, p: Input, signal?: Abo
 }
 
 export function registerTool(pi: ExtensionAPI, session: () => Session | undefined) {
-  for (const definition of definitions) pi.registerTool({
+  for (const definition of definitions) pi.registerTool<typeof definitions[number]["parameters"]>({
     ...definition,
     label: "Tasker",
     defaultActive: false,
@@ -172,11 +206,23 @@ export function registerTool(pi: ExtensionAPI, session: () => Session | undefine
     async execute(_callId, p, signal, _update, ctx) {
       const s = session();
       if (!s?.enabled || definition.name !== toolFor(s.mode) || !ctx.isProjectTrusted() || ctx.cwd !== s.board.cwd) throw new Error("Tasker unavailable here.");
-      const reply = await act(s, ctx, p, signal);
+      if (s.mode === "discuss") {
+        const d = s.dialog;
+        if (!d || !d.rounds || !d.inspected || d.decisionId) throw new Error("Inspect the project and ask the user first.");
+        if (d.draft) throw new Error("A preview is ready. Stop and wait for the user.");
+        d.draft = proposal(p as Proposal);
+        s.draw(ctx);
+        const summary = review(d);
+        if (ctx.hasUI) ctx.ui.notify(summary, "info");
+        return { content: [{ type: "text", text: summary }], details: undefined };
+      }
+      const input = s.mode === "breakdown" ? { ...p, action: "plan" } : p;
+      const reply = await act(s, ctx, input as Input, signal);
       return { content: [{ type: "text", text: reply.slice(0, 1400) }], details: undefined };
     },
     renderCall(p, theme) {
-      return new Text(theme.fg("accent", "Tasker") + " " + line([p.action, p.id, p.text].filter(Boolean).join(" "), 110), 0, 0);
+      const label = "action" in p ? [p.action, p.id, p.text] : ["plan", "title" in p ? p.title : p.text];
+      return new Text(theme.fg("accent", "Tasker") + " " + line(label.filter(Boolean).join(" "), 110), 0, 0);
     },
     renderResult(result, options, theme) {
       const text = result.content.map(c => c.type === "text" ? c.text : "").join(" ");

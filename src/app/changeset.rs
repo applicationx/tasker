@@ -80,6 +80,14 @@ pub(crate) fn plan_tasks(
     }
     let mut inherited = decisions.into_values().collect::<Vec<_>>();
     knowledge::commands::validate_context_references(project, &mut inherited)?;
+    if !args.expectations.is_empty()
+        && (args.expectations.len() != args.steps.len()
+            || args.expectations.iter().any(|text| text.trim().is_empty()))
+    {
+        return Err(AppError::input(
+            "Supply one nonempty --expect for each --step or omit all expectations",
+        ));
+    }
     let edges = dependencies(args.steps.len(), &args.after)?;
     let mut tasks: Vec<Task> = Vec::with_capacity(args.steps.len());
     for (header, after) in args.steps.iter().zip(edges) {
@@ -88,6 +96,16 @@ pub(crate) fn plan_tasks(
         }
         let id = allocate_task_id(project, meta)?;
         let mut task = new_task(project, actor, id, header.clone(), task_type.clone());
+        if let Some(expectation) = args.expectations.get(tasks.len()) {
+            task.tags.push("plan-check".into());
+            task.acceptance_criteria.push(AcceptanceCriterion {
+                id: "AC-1".into(),
+                text: expectation.trim().to_owned(),
+                completed: false,
+                completed_at: None,
+                completed_by: None,
+            });
+        }
         task.context_refs.clone_from(&inherited);
         task.context_refs.push(ContextReference {
             kind: ContextReferenceKind::Resource,
@@ -184,6 +202,12 @@ fn step(task: &Task, tasks: &HashMap<String, Task>, config: &ProjectConfig) -> V
         .find(|c| c.kind == ContextKind::Progress);
     json!({
         "id": task.id, "header": task.header, "state": task.state, "revision": task.revision,
+        "expectation": if task.task_type != "story" && task.tags.iter().any(|tag| tag == "plan-check")
+             && task.acceptance_criteria.len() == 1 && task.acceptance_criteria[0].id == "AC-1" {
+            Some(&task.acceptance_criteria[0].text)
+        } else {
+            None
+        },
         "assignee": task.assignee, "updated_at": task.updated_at,
         "dependencies": task.dependencies,
         "blocked_by": unresolved_dependencies(task, tasks, config),

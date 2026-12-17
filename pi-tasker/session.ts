@@ -1,37 +1,49 @@
 import { watch, type FSWatcher } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Board, current, finished, type Plan, type Story } from "./tasker.ts";
+import { Board, current, finished, line, type Plan, type Story } from "./tasker.ts";
+import type { Discussion } from "./planning.ts";
+import { DocumentVersions } from "./research.ts";
+import { GitCapture } from "./git.ts";
 import { Checkpoint } from "./checkpoint.ts";
-import { widget, type Display } from "./widget.ts";
+import { RunTree } from "./run-tree.ts";
+import { chooseRun, widget, type Display } from "./widget.ts";
+import { amended, entry, link, type Scope } from "./scope.ts";
 import { handoff, type Mode } from "./context.ts";
 
-export const entry = "tasker.selection.v1";
-
-type Selection = { key: string; project: string; path: string; plan?: string; focus?: string; display: Display; enabled: boolean };
+type Selection = { key: string; project: string; path: string; plan?: string; focus?: string; scope?: Scope; dialog?: Discussion; display: Display; enabled: boolean };
 
 export class Session {
   readonly board: Board;
   readonly pi: ExtensionAPI;
   plan?: Plan;
+  dialog?: Discussion;
   backlog?: Story[];
   display: Display = "list";
   enabled = true;
   working = false;
   recovered = false;
   reminded = false;
+  verifiedStep?: string;
   stale = false;
   restored = false;
   mode: Mode = "off";
-  request?: { mode: Mode; story?: string; scope?: string };
+  request?: { mode: Mode; story?: string; scope?: string; only?: string; revision?: number };
+  only?: string;
+  readonly viewed = new Set<number>();
+  readonly docs = new DocumentVersions();
   focus = "";
   pendingFocus = "";
+  requested = "";
+  scope: Scope = {};
   memory = "";
   hasHandoff = false;
   workObserved = false;
+  inspected = false;
   offered?: { id: string; revision: number };
   story?: Story;
   checkpoint = new Checkpoint();
+  git?: GitCapture;
   input = 0;
   output = 0;
   started = 0;
@@ -45,19 +57,26 @@ export class Session {
     this.board = new Board(ctx.cwd);
   }
 
-  pointer(): Selection {
-    return { key: this.board.key, project: this.board.prefix, path: this.board.path, plan: this.plan?.id,
-      focus: this.plan ? this.focus : undefined, display: this.display, enabled: this.enabled };
+  async pick(ctx: ExtensionContext) {
+    if (!ctx.hasUI) throw new Error("Ange ett changeset-ID med /tasker run <id>.");
+    return chooseRun(ctx, await RunTree.load(this.board, this.plan?.id), this.board.prefix);
   }
 
-  focusOf(ctx: ExtensionContext, id: string) {
-    if (this.plan?.id === id) return this.focus;
+  pointer(): Selection {
+    return { key: this.board.key, project: this.board.prefix, path: this.board.path, plan: this.plan?.id,
+      focus: this.plan ? this.focus : undefined, scope: this.plan ? this.scope : undefined,
+      dialog: this.dialog ? { ...this.dialog, publishing: undefined } : undefined,
+      display: this.display, enabled: this.enabled };
+  }
+
+  selectionOf(ctx: ExtensionContext, id: string) {
+    if (this.plan?.id === id) return this.pointer();
     const saved = ctx.sessionManager.getBranch().findLast(item => {
       if (item.type !== "custom" || item.customType !== entry) return false;
       const pin = item.data as Selection;
       return pin?.key === this.board.key && pin.path === this.board.path && pin.project === this.board.prefix && pin.plan === id;
     });
-    return saved?.type === "custom" ? (saved.data as Selection).focus || "" : "";
+    return saved?.type === "custom" ? saved.data as Selection : undefined;
   }
 
   save() {
@@ -70,6 +89,14 @@ export class Session {
     if (!pin || pin.key !== this.board.key) return;
     this.display = pin.display;
     this.enabled = pin.enabled;
+    if (pin.dialog && this.enabled) {
+      if (pin.path && (!await this.board.open() || this.board.prefix !== pin.project || this.board.path !== pin.path)) {
+        throw new Error("Planen hör till ett annat Tasker-projekt. Kontrollera vald arbetsmapp.");
+      }
+      this.dialog = { ...pin.dialog, publishing: false };
+      this.draw(ctx);
+      return;
+    }
     if (pin.plan && this.enabled && await this.board.open() && pin.project === this.board.prefix && pin.path === this.board.path) {
       this.select(ctx, await this.board.show(pin.plan), false);
       this.restored = true;
@@ -78,6 +105,16 @@ export class Session {
 
   draw(ctx: ExtensionContext) {
     if (this.disposed) return;
+    if (this.dialog && ctx.hasUI) {
+      const d = this.dialog;
+      const label = d.draft ? (d.draft.kind === "stories" ? "user stories" : "steg") : "";
+      const title = d.draft ? "Utkast · " + d.draft.outcomes.length + " " + label : "Utforskar";
+      ctx.ui.setWidget("tasker", [
+        "◌ Planläge · " + title + " · " + line(d.draft?.title || d.goal || "Inga kodändringar", 92),
+        d.draft ? "  /tasker plan show · /tasker plan approve · /tasker plan cancel" : "  Svara i chatten · /tasker plan cancel",
+      ], { placement: "aboveEditor" });
+      return;
+    }
     widget(ctx, () => ({
       plan: this.plan, stories: this.backlog, display: this.enabled ? this.display : "hidden",
       running: this.working, stale: this.stale, input: this.input, output: this.output,
@@ -91,8 +128,9 @@ export class Session {
     const stepChanged = current(this.plan)?.id !== current(plan)?.id;
     this.generation++;
     if (changed) {
-      this.focus = plan ? focus ?? this.focusOf(ctx, plan.id) : "";
-      this.workObserved = false;
+      const saved = plan && focus === undefined ? this.selectionOf(ctx, plan.id) : undefined;
+      this.focus = focus ?? saved?.focus ?? "";
+      this.scope = plan && focus !== undefined ? { original: link(ctx, this.requested) } : saved?.scope ?? {};
     }
     this.plan = plan;
     this.backlog = undefined;
@@ -101,7 +139,11 @@ export class Session {
       this.memory = handoff(plan, this.story, this.focus);
     }
     if (changed || stepChanged) {
-      this.checkpoint = new Checkpoint(current(plan)?.progress);
+      this.workObserved = false;
+      this.verifiedStep = undefined;
+      const selected = current(plan);
+      this.checkpoint = new Checkpoint(selected?.progress);
+      this.git = selected && new GitCapture(this.board.key, this.board.cwd, selected.git);
       this.started = Date.now();
       this.input = this.output = 0;
     }
@@ -151,14 +193,31 @@ export class Session {
 
   async settle(ctx: ExtensionContext) {
     this.working = false;
+    if (this.dialog && this.mode === "discuss") {
+      this.dialog.rounds++;
+      this.save();
+      this.requested = "";
+      this.draw(ctx);
+      return;
+    }
+    if (this.plan && this.mode === "continue" && amended(this.requested)) {
+      const change = link(ctx, this.requested);
+      if (change) {
+        this.scope.changes = [...(this.scope.changes || []), change].slice(-3);
+        this.save();
+      }
+    }
+    this.requested = "";
     this.draw(ctx);
     const plan = this.plan;
     const step = current(plan);
-    if (!plan || !step || finished(plan) || (!this.checkpoint.edited && !(this.checkpoint.checked && this.checkpoint.failed))) return;
+    const committed = !!this.git?.observed.size;
+    if (!plan || !step || finished(plan) || (!committed && !this.checkpoint.edited && !(this.checkpoint.checked && this.checkpoint.failed))) return;
     const checkpoint = this.checkpoint;
     const note = checkpoint.summary("Unfinished. Inspect the diff and verify before continuing", false);
-    if (step.progress !== note) {
-      const next = await this.board.progress(plan, step.id, note, false);
+    if (step.progress !== note || checkpoint.edited || committed) {
+      const git = await this.git?.checkpoint(step.id, checkpoint.files);
+      const next = await this.board.progress(plan, step.id, note, false, undefined, {git});
       this.select(ctx, next, false);
     }
     this.checkpoint = new Checkpoint(note);

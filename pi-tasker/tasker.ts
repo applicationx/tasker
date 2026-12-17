@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { evidenceLines, parseProgress, type Evidence } from "./git.ts";
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -17,12 +18,12 @@ type Project = { prefix: string; path: string; name: string };
 type Task = {
   id: string; type: string; header: string; state: string; revision: number; assignee?: string;
   description: string; acceptance_criteria: { completed: boolean; text: string }[];
-  context_refs: { kind: string; id: string }[]; context: { kind: string; message: string }[];
+  context_refs: { kind: string; id: string; role?: string }[]; context: { kind: string; message: string }[];
 };
 export type Story = Task;
 export type StoryInput = { title: string; description?: string; criteria?: string[] };
 export type Step = Pick<Task, "id" | "header" | "state" | "revision" | "assignee"> & {
-  dependencies: string[]; blocked_by: string[]; remaining: number; progress?: string;
+  dependencies: string[]; blocked_by: string[]; remaining: number; progress?: string; expectation?: string | null; git?: Evidence;
 };
 export type Summary = {
   id: string; status: string; title: string; total: number; done: number; active: number;
@@ -47,7 +48,7 @@ export function sensitive(text: string) {
   return /(?:password|passwd|secret|api[-_ ]?key|token|lösenord)\s*[:=]\s*\S|bearer\s+\S+|-----BEGIN [\w ]*PRIVATE KEY|(?:gh[pousr]_|github_pat_|sk-)[a-zA-Z0-9_-]{16,}|:\/\/[^/\s:]+:[^/\s]+@/i.test(text);
 }
 
-function checked(s: string | undefined, length = 140): string {
+export function checked(s: string | undefined, length = 140): string {
   const text = s?.trim();
   if (!text || text.length > length || text.match(controls)) {
     throw new Error(`Provide one line of 1–${length} characters.`);
@@ -101,6 +102,17 @@ export function current(plan?: Plan) {
 
 export function finished(plan: Summary) {
   return plan.status === "archived" || plan.total === plan.done + plan.closed;
+}
+
+// Use the very same eligibility check for menu choices and claims.
+export function available(plan: Plan, id?: string): Step | undefined {
+  if (finished(plan)) return;
+  const pinned = current(plan);
+  if (pinned) return !id || pinned.id === id ? pinned : undefined;
+  if (plan.items.some(t => active(plan, t))) return;
+  return plan.items.find(s => (!id || s.id === id) && !s.blocked_by.length &&
+    !plan.workflow.states[s.state]?.terminal && (!s.assignee || s.assignee === (plan.actor || actor)) &&
+    plan.workflow.transitions[s.state]?.includes(plan.workflow.claim_state));
 }
 
 /** All I/O goes through one-shot Tasker commands. No shell, transcript copy or second store. */
@@ -208,11 +220,25 @@ export class Board {
 
   async show(id: string) {
     const plan = await this.call<Plan>(["changeset", "show", this.id(id, "R")]);
+    for (const step of plan.items) {
+      if (!step.progress) continue;
+      const { proof, git } = parseProgress(step.progress);
+      step.progress = proof;
+      step.git = git;
+    }
     return { ...plan, actor: this.identity };
   }
 
+  async workflow() {
+    return (await this.call<{ workflow: Workflow }>(["get", "project", this.path])).workflow;
+  }
+
+  task(id: string) {
+    return this.call<Task>(["get", "task", this.id(id)]);
+  }
+
   async story(id: string) {
-    const story = await this.call<Story>(["get", "task", this.id(id)]);
+    const story = await this.task(id);
     if (story.type !== "story") throw new Error("Choose a user story.");
     return story;
   }
@@ -221,7 +247,7 @@ export class Board {
     return this.call<Story[]>(["list", "tasks", "--type", "story", "--full", "--limit", String(limit), "--offset", String(offset)]);
   }
 
-  async backlog(input: StoryInput[], signal?: AbortSignal) {
+  async backlog(input: StoryInput[], signal?: AbortSignal, decision?: string) {
     const batch = input.map(s => ({
       title: checked(s.title), description: s.description ? checked(s.description, 650) : "",
       criteria: s.criteria?.map(c => checked(c, 220)) || [],
@@ -232,11 +258,22 @@ export class Board {
       page = await this.stories(100, rows.length);
       rows.push(...page);
     } while (page.length === 100);
+    if (decision) {
+      this.id(decision, "D");
+      for (const story of batch) {
+        const match = rows.find(r => sameTitle(r.header, story.title));
+        if (match && (!match.context_refs.some(r => r.id === decision) || match.description !== story.description ||
+            JSON.stringify(match.acceptance_criteria.map(c => c.text)) !== JSON.stringify(story.criteria))) {
+          throw new Error("Existing story " + match.id + " has a different scope. Choose a distinct title.");
+        }
+      }
+    }
     const created: Story[] = [];
     for (const story of batch) {
       const existing = rows.find(r => sameTitle(r.header, story.title));
       if (existing) { created.push(existing); continue; }
       const result = await this.call<Story>(["create", "task", "--type", "story",
+        ...(decision ? ["--context-ref=" + decision + ":constrained_by"] : []),
         ...story.criteria.map(c => "--acceptance-criterion=" + c),
         "--description=" + story.description, "--", story.title], signal);
       rows.push(result);
@@ -245,12 +282,16 @@ export class Board {
     return created;
   }
 
-  async plan(title: string, steps: string[], after: string[], parent?: string, signal?: AbortSignal, brief?: string) {
+  async plan(title: string, steps: string[], after: string[], parent?: string, signal?: AbortSignal, brief?: string, decision?: string, expectations: string[] = []) {
     const name = checked(title);
     const labels = steps.map(s => checked(s));
     if (!labels.length || new Set(labels).size !== labels.length) throw new Error("Provide distinct steps.");
     const args = ["changeset", "create", ...labels.map(s => "--step=" + s), ...after.map(e => "--after=" + e)];
+    const checks = expectations.map(text => checked(text, 200));
+    if (checks.length && checks.length !== labels.length) throw new Error("Provide an expectation for every step.");
+    args.push(...checks.map(text => "--expect=" + text));
     if (brief) args.push("--brief=" + checked(brief, 600));
+    if (decision) args.push("--decision=" + this.id(decision, "D"));
     const prior = (await this.history(parent)).find(p => !finished(p) && sameTitle(p.title, name) &&
       (parent ? p.stories.includes(parent) : !p.stories.length));
     if (prior) {
@@ -258,8 +299,8 @@ export class Board {
       if (match.items.some(t => active(match, t) && t.assignee !== this.identity)) {
         throw new Error("Another worker owns the active step. Choose a separate scope.");
       }
-      if (match.items.length === labels.length && match.items.every((t, i) => sameTitle(t.header, labels[i])) &&
-          (match.brief || "") === (brief || "")) return match;
+      if (match.items.length === labels.length && match.items.every((t, i) => sameTitle(t.header, labels[i]) && (t.expectation || "") === (checks[i] || "")) &&
+          (match.brief || "") === (brief || "") && (!decision || match.decisions.some(d => d.id === decision))) return match;
       throw new Error("An open changeset has this title with a different scope. Use a more specific title or ask to resume it.");
     }
     if (after.some(edge => {
@@ -268,9 +309,9 @@ export class Board {
     })) throw new Error("Use after=[\"2:1\"] for a dependency on an earlier step.");
     if (parent) {
       let story = await this.story(parent);
-      const project = await this.call<{ workflow: Workflow }>(["get", "project", this.path]);
-      if (project.workflow.states[story.state]?.terminal) throw new Error("Story closed. Reopen it explicitly first.");
-      if (story.state !== project.workflow.claim_state || story.assignee !== this.identity) {
+      const workflow = await this.workflow();
+      if (workflow.states[story.state]?.terminal) throw new Error("Story closed. Reopen it explicitly first.");
+      if (story.state !== workflow.claim_state || story.assignee !== this.identity) {
         story = await this.call<Story>(["claim", story.id, "--as", this.identity, "--if-revision", String(story.revision)], signal);
       }
       args.push("--story", story.id, "--if-revision", String(story.revision));
@@ -284,10 +325,7 @@ export class Board {
     const pinned = current(plan);
     if (pinned && (!id || id === pinned.id)) return plan;
     if (pinned) throw new Error("Finish the current task before starting another.");
-    if (!id && plan.items.some(t => active(plan, t) && t.assignee !== this.identity)) return plan;
-    const next = plan.items.find(s => (!id || s.id === id) && !s.blocked_by.length &&
-      !plan.workflow.states[s.state]?.terminal && (!s.assignee || s.assignee === this.identity) &&
-      plan.workflow.transitions[s.state]?.includes(plan.workflow.claim_state));
+    const next = available(plan, id);
     if (!next) {
       if (id) throw new Error("Task unavailable, assigned or blocked.");
       return plan;
@@ -296,20 +334,28 @@ export class Board {
     return this.show(plan.id);
   }
 
-  async progress(plan: Plan, id: string, proof: string, complete: boolean, signal?: AbortSignal) {
+  async progress(plan: Plan, id: string, proof: string, complete: boolean, signal?: AbortSignal,
+    options: { only?: boolean; checked?: boolean; git?: Evidence } = {}) {
     const step = current(plan);
     if (!step || step.id !== this.id(id) || finished(plan)) throw new Error("Use the current task ID. Refresh status.");
     const states = plan.workflow.states;
     const targets = plan.workflow.transitions[step.state]?.filter(s => states[s]?.terminal && states[s].dependency_satisfied) || [];
-    if (complete && (step.remaining || step.blocked_by.length || targets.length !== 1)) {
+    const tick = complete && !!step.expectation && step.remaining === 1;
+    if (tick && !options.checked) {
+      throw new Error("Verify the expected step result with a test or build before done. If manual verification is required, leave a note and stop.");
+    }
+    if (complete && ((step.remaining && !tick) || step.blocked_by.length || targets.length !== 1)) {
       throw new Error("Check acceptance, dependencies or ambiguous workflow. No automatic transition.");
     }
-    const note = checked(proof, 420);
+    const note = checked(proof, 420) + evidenceLines(options.git ?? step.git);
     const result = await this.call<Task>(["context", "add", step.id, "--kind", "progress",
       "--if-revision", String(step.revision), "--", note], signal);
     if (!complete) return this.show(plan.id);
-    await this.call(["transition", step.id, targets[0], "--if-revision", String(result.revision)], signal);
-    return this.start(await this.show(plan.id), undefined, signal);
+    const verified = tick ? await this.call<Task>(["acceptance", "check", step.id, "AC-1",
+      "--if-revision", String(result.revision)], signal) : result;
+    await this.call(["transition", step.id, targets[0], "--if-revision", String(verified.revision)], signal);
+    const next = await this.show(plan.id);
+    return options.only ? next : this.start(next, undefined, signal);
   }
 
   async add(plan: Plan, title: string, signal?: AbortSignal) {
@@ -357,6 +403,18 @@ export class Board {
 
   decision(id: string) {
     return this.call<Decision>(["get", "decision", this.id(id, "D")]);
+  }
+
+  // Only the explicit /tasker plan approve handler calls this path. A retry can
+  // finish linking the exact same proposal, never accept an edited decision.
+  async scopeDecision(title: string, body: string, id?: string) {
+    const name = checked(title);
+    if (sensitive(body) || body.length > 9600 || /[\0\x1b]/.test(body)) throw new Error("Unsafe or excessive scope.");
+    if (!id) return this.call<Decision>(["create", "decision", "--scope", "linked", "--content", body, "--", name]);
+    const prior = await this.decision(id);
+    if (prior.scope !== "linked" || prior.title !== name || prior.content?.trim() !== body.trim() ||
+        !["proposed", "accepted"].includes(prior.status)) throw new Error("Decision changed. Check " + id + " before continuing.");
+    return prior;
   }
 
   async propose(title: string, reason: string, plan?: Plan, story?: Story, signal?: AbortSignal) {

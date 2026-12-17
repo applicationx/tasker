@@ -1,5 +1,6 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { RunTree, actionLabel, type RunChoice } from "./run-tree.ts";
 import { current, finished, line, type Plan, type Story } from "./tasker.ts";
 
 export type Display = "list" | "compact" | "hidden";
@@ -84,4 +85,81 @@ export function widget(ctx: ExtensionContext, get: () => Frame) {
       dispose() { if (timer) clearInterval(timer); },
     };
   }, { placement: "aboveEditor" });
+}
+
+export async function chooseRun(ctx: ExtensionContext, tree: RunTree, prefix: string): Promise<RunChoice | undefined> {
+  if (!tree.roots.length) {
+    ctx.ui.notify("Inget öppet arbete. Se /tasker history eller skapa en plan med /tasker plan <mål>.", "info");
+    return;
+  }
+  if (!process.stdout.isTTY) {
+    // RPC clients can implement select and confirm without a custom Pi TUI.
+    for (;;) {
+      const rows = tree.rows;
+      const labels = rows.map(r => "  ".repeat(r.depth) + (r.branch ? r.expanded ? "▾ " : "▸ " : "  ") + r.title + " · " + r.label);
+      const picked = await ctx.ui.select("Tasker · " + prefix + " · Välj arbete", labels);
+      if (picked === undefined) return;
+      tree.index = labels.indexOf(picked);
+      const choice = tree.selected?.action;
+      if (choice && (!tree.selected.branch || tree.selected.expanded)) {
+        return await ctx.ui.confirm(actionLabel(choice), tree.selected.title) ? choice : undefined;
+      }
+      await tree.key("enter");
+      if (tree.message) ctx.ui.notify(tree.message, "info");
+    }
+  }
+  return ctx.ui.custom<RunChoice | undefined>((tui, theme, _keys, done) => {
+    let closed = false;
+    function close(choice?: RunChoice) {
+      if (closed) return;
+      closed = true;
+      done(choice);
+    }
+    return {
+      invalidate() {},
+      dispose() { closed = true; },
+      handleInput(data: string) {
+        if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) return close();
+        const key = (["up", "down", "left", "right", "enter"] as const).find(k => matchesKey(data, k));
+        if (!key || tree.busy || closed) return;
+        tree.key(key).then(choice => {
+          if (choice) close(choice);
+          else if (!closed) tui.requestRender();
+        });
+        tui.requestRender();
+      },
+      render(width: number) {
+        const inner = Math.max(1, width - 4);
+        const dim = (txt: string) => theme.fg("dim", txt);
+        const frame = (txt: string) => {
+          const content = truncateToWidth(txt, inner, "…");
+          return dim("│ ") + content + " ".repeat(Math.max(0, inner - visibleWidth(content))) + dim(" │");
+        };
+        const border = (a: string, b: string) => dim(a + "─".repeat(inner + 2) + b);
+        const rows = tree.rows;
+        const row = rows[tree.index];
+        const max = Math.min(16, Math.max(1, Math.floor(tui.terminal.rows * .86) - 10));
+        const first = Math.max(0, Math.min(tree.index - Math.floor(max / 2), rows.length - max));
+        const body = rows.slice(first, first + max).map((r, i) => {
+          const active = tree.index === first + i;
+          const prefix = (active ? "› " : "  ") + "  ".repeat(r.depth) + (r.branch ? (r.expanded ? "▾ " : "▸ ") : "· ");
+          const label = truncateToWidth(r.label, Math.floor(inner / 3), "…");
+          const title = truncateToWidth(prefix + r.title, Math.max(1, inner - visibleWidth(label) - 2), "…");
+          const gap = " ".repeat(Math.max(1, inner - visibleWidth(title) - visibleWidth(label)));
+          return frame((active ? theme.fg("accent", theme.bold(title)) : title) + gap + theme.fg(r.style || "dim", label));
+        });
+        const tip = row.action ? actionLabel(row.action) : row.branch ? "Visa steg" : "Kan inte startas";
+        const detail = tree.message || (tree.busy ? "Läser steg…" : row.note || row.title);
+        const prompt = tree.pending ? theme.fg("warning", "Enter igen · " + actionLabel(tree.pending) + "   Esc · avbryt")
+          : theme.fg("accent", "Enter · " + tip);
+        return [
+          border("╭", "╮"),
+          frame(theme.bold("Tasker · " + prefix + "   ") + dim("Öppet arbete   " + (tree.index + 1) + "/" + rows.length)),
+          frame(""), ...body, border("├", "┤"),
+          ...wrapTextWithAnsi(detail, inner).slice(0, 2).map(t => frame(dim(t))),
+          frame(prompt), frame(dim("↑↓ välj    → öppna    ← tillbaka    Esc avbryt")), border("╰", "╯"),
+        ].map(t => truncateToWidth(t, width, ""));
+      },
+    };
+  }, { overlay: true, overlayOptions: { width: "90%", maxHeight: "92%", anchor: "center" } });
 }
