@@ -710,3 +710,24 @@ test("complete shared brief survives a new session and guidance is limited to th
   assert.ok(summary.length<=2020);
   assert.match(handoff({...active,items:active.items.map(s=>({...s,guide:null}))}),/LAST_REQUIREMENT/);
 });
+
+test("a resumed branch keeps planner dialogue but excludes planner tools and preserves unrelated tool pairs",async()=>{
+  const planner=new Planner({},tmpdir());
+  const selection=provider=>({type:"model_change",provider,modelId:provider==="tasker"?"planning":"worker"});
+  const user={role:"user",timestamp:1,content:"Original goal"};
+  const doc={role:"assistant",timestamp:2,content:[{type:"text",text:"A question?"},{type:"toolCall",id:"same",name:"read"}]};
+  const result={role:"toolResult",timestamp:3,toolCallId:"same",content:"file"};
+  const answer={role:"user",timestamp:4,content:"Decision"};
+  const local={...doc,timestamp:5};
+  const localResult={...result,timestamp:6};
+  const messages=[user,doc,result,answer,local,localResult];
+  const entry=message=>({type:"message",message});
+  const branch=[selection("tasker"),...[user,doc,result,answer].map(entry),selection("strata"),entry(local),entry(localResult)];
+  await planner.recover({sessionManager:{getBranch:()=>branch}});
+  const visible=planner.window(messages);
+  assert.deepEqual(visible,[user,{...doc,content:[doc.content[0]]},answer,local,localResult]);
+  assert.equal(messages[1].content.length,2);
+  assert.equal(messages.length,6);
+  await planner.recover({sessionManager:{getBranch:()=>[selection("strata"),...messages.map(entry)]}});
+  assert.equal(planner.window(messages),messages);
+});

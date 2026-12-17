@@ -86,7 +86,7 @@ export default function tasker(pi: ExtensionAPI) {
     s.offered = step && { id: step.id, revision: step.revision };
     const source = s.working && s.enabled && s.plan
       ? reminder(ctx, s.scope, event.messages, step?.header || s.plan.title, s.requested) : "";
-    const messages = planner.window(event.messages);
+    const messages = s.enabled ? planner.window(event.messages) : event.messages;
     if (planner.running && !messages.length) {
       ctx.abort();
       return { messages: [] };

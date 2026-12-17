@@ -58,6 +58,7 @@ export class Planner {
   private readonly file: string;
   private readonly pi: ExtensionAPI;
   private active?: { previous: Route; target: Route; since: number };
+  private readonly plannerCalls = new Set<string>();
 
   constructor(pi: ExtensionAPI, dir: string) {
     this.pi = pi;
@@ -145,12 +146,49 @@ export class Planner {
     }
   }
 
+  // Model changes are native Pi branch entries. Rebuild only after planning
+  // or branch replacement. Match the timestamp as providers can reuse call IDs.
+  private indexCalls(ctx: ExtensionContext) {
+    this.plannerCalls.clear();
+    let planning = false;
+    for (const e of ctx.sessionManager.getBranch()) {
+      if (e.type === "model_change") planning = e.provider === provider && e.modelId === id;
+      if (!planning || e.type !== "message") continue;
+      const m = e.message;
+      if (m.role === "assistant") {
+        for (const block of m.content) {
+          if (block.type === "toolCall") this.plannerCalls.add(m.timestamp + "/" + block.id);
+        }
+      } else if (m.role === "toolResult") this.plannerCalls.add(m.timestamp + "/" + m.toolCallId);
+    }
+  }
+
   window(messages: ContextEvent["messages"]) {
-    if (!this.active) return messages;
-    const since = this.active.since;
-    const start = messages.findIndex(m => m.role === "user" && m.timestamp >= since);
-    if (start < 0) return [];
-    return messages.slice(start);
+    if (this.active) {
+      const since = this.active.since;
+      const start = messages.findIndex(m => m.role === "user" && m.timestamp >= since);
+      return start < 0 ? [] : messages.slice(start);
+    }
+    if (!this.plannerCalls.size) return messages;
+
+    // Project the planner's conversation for a different worker. Retain all
+    // user messages, questions and visible answers. Do not edit the transcript.
+    const kept: ContextEvent["messages"] = [];
+    let changed = false;
+    for (const m of messages) {
+      if (m.role === "toolResult" && this.plannerCalls.has(m.timestamp + "/" + m.toolCallId)) {
+        changed = true;
+        continue;
+      }
+      if (m.role === "assistant" && m.content.some(c => c.type === "toolCall" && this.plannerCalls.has(m.timestamp + "/" + c.id))) {
+        changed = true;
+        const text = m.content.filter(c => c.type === "text" && c.text.trim());
+        if (text.length) kept.push({ ...m, content: text });
+        continue;
+      }
+      kept.push(m);
+    }
+    return changed ? kept : messages;
   }
 
   async restore(ctx: ExtensionContext) {
@@ -162,11 +200,15 @@ export class Planner {
         if (!await this.pi.setModel(state.previous.model)) throw new Error("Välj kodmodell med /model innan du fortsätter.");
         this.pi.setThinkingLevel(state.previous.thinkingLevel);
       }
-    } finally { this.pi.unregisterVirtualModel(provider, id); }
+    } finally {
+      this.pi.unregisterVirtualModel(provider, id);
+      this.indexCalls(ctx);
+    }
   }
 
   // Recover a saved branch even if Pi exited between switching and settling.
   async recover(ctx: ExtensionContext) {
+    this.indexCalls(ctx);
     const branch = ctx.sessionManager.getBranch();
     const last = branch.findLast(e => e.type === "model_change");
     if (last?.type !== "model_change" || last.provider !== provider || last.modelId !== id) return;
