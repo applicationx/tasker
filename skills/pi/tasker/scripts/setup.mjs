@@ -11,7 +11,7 @@ const windows = process.platform === "win32";
 const mise = windows ? "mise.exe" : "mise";
 const repository = "https://github.com/applicationx/tasker";
 const index = "sparse+https://nexus.appx-labs.com/repository/cargo-group/";
-const version = "0.1.1";
+const version = "0.1.2";
 const args = new Set(process.argv.slice(2));
 const agent = resolve(process.env.PI_CODING_AGENT_DIR || join(home, ".pi", "agent"));
 const cargo = process.env.CARGO_INSTALL_ROOT || process.env.CARGO_HOME || join(home, ".cargo");

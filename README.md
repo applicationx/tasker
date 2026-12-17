@@ -23,7 +23,7 @@ model choices, credentials and any customized files.
 With Pi 1.10+, Git, mise, Node 24, Rust stable and a native linker installed, the corresponding commands are
 
 ```sh
-git clone --depth 1 --branch v0.1.1 https://github.com/applicationx/tasker.git
+git clone --depth 1 --branch v0.1.2 https://github.com/applicationx/tasker.git
 mise exec -- node tasker/skills/pi/tasker/scripts/setup.mjs --source --mcp
 mise exec -- node tasker/skills/pi/tasker/scripts/setup.mjs --check --mcp
 ```
