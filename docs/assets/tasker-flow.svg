@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="284" viewBox="0 0 1000 284" role="img" aria-labelledby="title description">
+  <title id="title">Two ways to start an orders API changeset</title>
+  <desc id="description">Clarify a request with plan and approve it, or use breakdown when the scope is clear. Run the steps in the changeset. A decision about stable sorting is available at each step.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1">
+      <stop stop-color="#08172e"/><stop offset="1" stop-color="#0e0a25"/>
+    </linearGradient>
+    <linearGradient id="progress"><stop stop-color="#20e8d1"/><stop offset="1" stop-color="#57cffe"/></linearGradient>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 7 3.5 0 7Z" fill="#b68bff"/></marker>
+  </defs>
+  <rect width="1000" height="284" rx="18" fill="url(#bg)"/>
+  <g fill="#101c35" stroke="#304565">
+    <rect x="26" y="26" width="286" height="104" rx="12"/>
+    <rect x="26" y="154" width="286" height="104" rx="12"/>
+    <rect x="402" y="26" width="572" height="232" rx="12"/>
+  </g>
+  <path d="M312 78 H333 Q354 78 354 99 V185 Q354 206 333 206 H312 M354 142 H399" stroke="#b68bff" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+  <g fill="#f3f6ff" font-family="Segoe UI, Arial, sans-serif" font-size="18">
+    <g font-family="Consolas, monospace" font-size="18" fill="#66dbff">
+      <text x="46" y="57">/tasker plan</text>
+      <text x="46" y="185">/tasker breakdown</text>
+      <text x="425" y="59" fill="#c6a4ff">ORD-R1</text>
+      <text x="950" y="59" text-anchor="end" fill="#5cf1da">1/3</text>
+    </g>
+    <text x="46" y="88" font-weight="600">Open questions</text>
+    <text x="46" y="112" fill="#bacbe4" font-size="16">Agree on scope, then approve.</text>
+    <text x="46" y="216" font-weight="600">Clear requirements</text>
+    <text x="46" y="240" fill="#bacbe4" font-size="16">Save the steps for later.</text>
+    <text x="512" y="59" font-size="20" font-weight="600">Paginate order history</text>
+    <rect x="426" y="76" width="524" height="5" rx="2.5" fill="#344565"/>
+    <rect x="426" y="76" width="175" height="5" rx="2.5" fill="url(#progress)"/>
+    <circle cx="437" cy="109" r="10" stroke="#57ebd2" fill="#103d46"/>
+    <path d="m432 109 4 4 7-8" stroke="#57ebd2" stroke-width="2" fill="none"/>
+    <circle cx="437" cy="145" r="10" stroke="#cda7ff" fill="#322454"/>
+    <circle cx="437" cy="145" r="5" fill="#cda7ff"/>
+    <circle cx="437" cy="181" r="10" fill="none" stroke="#fc81ac"/>
+    <path d="M432 181h10" stroke="#fc81ac" stroke-width="2"/>
+    <text x="461" y="115">Define the API contract</text>
+    <text x="461" y="151">Implement the cursor query</text>
+    <text x="461" y="187">Test matching timestamps</text>
+    <g text-anchor="end" font-size="16">
+      <text x="950" y="115" fill="#57ebd2">Done</text>
+      <text x="950" y="151" fill="#cda7ff">In progress</text>
+      <text x="950" y="187" fill="#fc81ac">Blocked</text>
+    </g>
+    <path d="M426 204H950" stroke="#344565"/>
+    <text x="426" y="237" fill="#66dbff" font-size="16" font-weight="600">Decision</text>
+    <text x="508" y="237" fill="#d2ddf3" font-size="16">Sort by creation time, then by order ID.</text>
+  </g>
+</svg>

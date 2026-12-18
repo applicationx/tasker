@@ -20,23 +20,21 @@ mise exec rust@stable -- cargo --version
 
 ### Build the public release
 
-Run these commands from a directory where `tasker` is an unused folder. They install into the current user's Cargo and Pi directories. The build may take several minutes.
+Add Cargo's bin directory (usually `~/.cargo/bin`) to PATH. From a trusted directory, build the tagged release and install the native extension and both skills. The first command alone installs the CLI, including the web UI.
 
 ```sh
-git clone --depth 1 --branch v0.1.3 https://github.com/applicationx/tasker.git
-mise exec -- node tasker/skills/pi/tasker/scripts/setup.mjs --source
-mise exec -- node tasker/skills/pi/tasker/scripts/setup.mjs --check
+mise exec rust@stable -- cargo install --locked --git https://github.com/applicationx/tasker --tag v0.1.4 --version =0.1.4 tasker
+tasker pi install
+tasker pi install --check
 ```
 
-From inside a trusted checkout, drop the `tasker/` prefix. If you have only the [standalone skill](../skills/pi/tasker/SKILL.md), copy its directory including `scripts/` to `~/.pi/agent/skills/tasker/`. Run `mise exec -- node scripts/setup.mjs` there. It fetches the pinned GitHub tag when a compatible CLI is missing. Use `--nexus` only on machines already configured for the private AppX registry.
-
-Without mise, run `cargo install --locked --path .` in the checkout, put the Cargo bin directory on PATH, then run `tasker pi install` and `tasker pi install --check`.
+The [portable skill](../skills/pi/tasker/SKILL.md) runs this same GitHub build automatically when a compatible CLI is missing. Keep its `scripts/` directory with it.
 
 ### Verify the integration
 
 In a trusted project with tools enabled, restart Pi or run `/reload`. Check `/tasker help` and `/tasker model`. You can inspect the commands before connecting a model. Use `/tasker web` inside a Tasker project to open the desktop board. The web server binds to loopback and starts only on request. Stop it with `tasker ui stop` from the same board root.
 
-**Optional MCP.** Add `--mcp` to both setup commands if you want Pi to register the stdio server with deferred tools. Run `mise exec -- pi mcp list` to check the connection. The native task list works independently. An existing disabled or different MCP entry requires manual review in `/mcp`.
+**Optional MCP.** From the installed skill directory (`~/.pi/agent/skills/tasker` by default), run `mise exec -- node scripts/setup.mjs --mcp` if you want Pi to register the stdio server with deferred tools. Run `mise exec -- pi mcp list` to check the connection. The native task list works independently. An existing disabled or different MCP entry requires manual review in `/mcp`.
 
 ## Choose models and thinking levels
 
@@ -52,7 +50,7 @@ New profiles inherit Pi's current model and thinking level. Use `pi --list-model
 | Follow Pi's coding model and effort again | `/tasker model code reset` |
 | Reset all roles | `/tasker model reset` |
 
-Use a thinking level supported by the selected model. The coding override applies to explicit implementation commands. Ordinary prompts use Pi's current selection. Use `/tasker plan --current <goal>` to plan once with the current model. [Model routing and privacy](../README.md#model-routing-and-privacy) covers the context boundary.
+Use a thinking level supported by the selected model. The coding override applies to explicit implementation commands. Ordinary prompts use Pi's current selection. Use `/tasker plan --current <goal>` to plan once with the current model. [Model routing and privacy](pi.md#model-routing-and-privacy) covers the context boundary.
 
 ## Try a project
 
@@ -65,4 +63,4 @@ Use a thinking level supported by the selected model. The coding override applie
 
 The installer reuses a compatible executable. Check `tasker --version` and `tasker pi install --check` first. A custom `PI_TASKER_BIN` must be an absolute path. Check `PI_CODING_AGENT_DIR` when more than one profile exists.
 
-If installed files differ, back up your profile and review local edits. To replace the CLI, run `cargo install --locked --path . --force` from the trusted release checkout. To replace managed extension and skill files, run `tasker pi install --force` only after reviewing the differences. Then verify and reload. Keep credentials and model choices local to each computer. Copying a skill does not transfer your boards, sign-ins or model endpoints.
+If installed files differ, back up your profile and review local edits. To update the CLI, repeat the GitHub build above. To replace managed extension and skill files, run `tasker pi install --force` only after reviewing the differences. Then verify and reload. Keep credentials and model choices local to each computer. Copying a skill does not transfer your boards, sign-ins or model endpoints.

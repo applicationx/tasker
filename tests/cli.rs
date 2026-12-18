@@ -2060,6 +2060,10 @@ fn pi_bootstrap_respects_a_custom_profile_and_preserves_its_configuration() {
         include_str!("../skills/pi/tasker/scripts/setup.mjs")
     );
     assert!(script.contains(env!("CARGO_PKG_VERSION")));
+    assert!(script.contains("https://github.com/applicationx/tasker"));
+    assert!(script.contains(r#""--git", repository, "--tag", "v" + version"#));
+    assert!(!script.contains("--registry"));
+    assert!(!script.contains("--nexus"));
     assert!(!profile.join("extensions").exists());
     assert_eq!(call(&skill)["written"], false);
     assert_eq!(call(&["pi", "install"])["replaced"], false);

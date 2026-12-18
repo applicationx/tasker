@@ -1,24 +1,22 @@
-// Run from a trusted checkout or the standalone skill. Never use a shell
-// or put credentials on argv. A public build needs no private registry.
+// Build the pinned public release without invoking a shell.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
 const home = homedir();
 const windows = process.platform === "win32";
 const mise = windows ? "mise.exe" : "mise";
 const repository = "https://github.com/applicationx/tasker";
-const index = "sparse+https://nexus.appx-labs.com/repository/cargo-group/";
-const version = "0.1.3";
+const version = "0.1.4";
 const args = new Set(process.argv.slice(2));
 const agent = resolve(process.env.PI_CODING_AGENT_DIR || join(home, ".pi", "agent"));
 const cargo = process.env.CARGO_INSTALL_ROOT || process.env.CARGO_HOME || join(home, ".cargo");
 const binary = process.env.PI_TASKER_BIN || join(cargo, "bin", windows ? "tasker.exe" : "tasker");
 const env = { ...process.env };
-delete env.CARGO_REGISTRIES_APPX_TOKEN;
-delete env.CARGO_REGISTRIES_APPX_HOSTED_TOKEN;
+for (const key of Object.keys(env)) {
+  if (/^CARGO_(?:REGISTRIES_.+|REGISTRY)_TOKEN$/i.test(key)) delete env[key];
+}
 
 function run(exe, argv, options = {}) {
   const result = spawnSync(exe, argv, {
@@ -41,33 +39,11 @@ function supported() {
 }
 
 function install() {
-  if (args.has("--check")) throw new Error("Missing Tasker " + version + " or newer. Run setup.mjs without --check to build from GitHub, or use --source in the Tasker checkout.");
+  if (args.has("--check")) throw new Error("Missing Tasker " + version + " or newer. Run setup.mjs without --check to build from GitHub.");
   if (process.env.PI_TASKER_BIN) throw new Error("Update the selected PI_TASKER_BIN or unset it before installing.");
-  const cargoEnv = { ...env };
-  let source;
-  if (args.has("--source")) {
-    // Resolve from this script, never from an arbitrary project opened in Pi.
-    const root = fileURLToPath(new URL("../../../../", import.meta.url));
-    if (!existsSync(join(root, "Cargo.toml")) || !existsSync(join(root, "pi-tasker", "index.ts"))) {
-      throw new Error("--source needs a trusted Tasker checkout. Omit it to use the GitHub release.");
-    }
-    source = ["--path", root];
-    console.log("Building Tasker from the local checkout", root);
-  } else if (args.has("--nexus")) {
-    cargoEnv.CARGO_REGISTRIES_APPX_INDEX = index;
-    // Leave the user's credential providers alone unless supplied a process token.
-    if (process.env.CARGO_REGISTRIES_APPX_TOKEN) {
-      cargoEnv.CARGO_REGISTRIES_APPX_TOKEN = process.env.CARGO_REGISTRIES_APPX_TOKEN;
-      cargoEnv.CARGO_REGISTRIES_APPX_CREDENTIAL_PROVIDER = "cargo:token";
-    }
-    source = ["--registry", "appx"];
-    console.log("Installing Tasker", version, "from the private AppX Cargo group.");
-  } else {
-    source = ["--git", repository, "--tag", "v" + version];
-    console.log("Building the public Tasker release", "v" + version, "from", repository);
-  }
-  run(mise, ["exec", "rust@stable", "--", "cargo", "install", "--locked", ...source,
-    "--version", "=" + version, "tasker"], { env: cargoEnv });
+  console.log("Building Tasker", version, "from", repository);
+  run(mise, ["exec", "rust@stable", "--", "cargo", "install", "--locked",
+    "--git", repository, "--tag", "v" + version, "--version", "=" + version, "tasker"]);
   if (!supported()) throw new Error("Check Cargo install.root and PI_TASKER_BIN.");
 }
 
@@ -94,9 +70,8 @@ function mcp() {
   console.log("Tasker MCP stdio tools available. Check /mcp after reloading.");
 }
 
-const flags = ["--check", "--mcp", "--source", "--nexus", "--extension-only"];
+const flags = ["--check", "--mcp", "--extension-only"];
 if ([...args].some(arg => !flags.includes(arg))) throw new Error("Expected " + flags.join(", "));
-if (args.has("--source") && args.has("--nexus")) throw new Error("Choose one install source.");
 if (!isAbsolute(binary)) throw new Error("Use an absolute executable path.");
 if (!supported()) install();
 run(binary, ["changeset", "--help"]);
