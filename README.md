@@ -9,13 +9,15 @@ Tasker is a small, local-first task manager for coding agents and humans. Normal
 
 ## Install with Pi
 
+[Installation, updates and troubleshooting](docs/pi-installation.md) · [Qwen4 evaluation](docs/qwen4-results.md)
+
 Give [Pi](https://pi.dev/) this prompt on a new computer. The public installation compiles Tasker from source with the committed Cargo lockfile. Anyone with access to this repository can use it without an AppX account.
 
 ```text
 Install Tasker for Pi from https://github.com/applicationx/tasker.
 Read the README and skills/pi/tasker/SKILL.md. Use the public source
 instructions for this release. Install the CLI, web UI, Pi extension and
-both skills. Register the optional MCP server in deferred mode. Verify
+both skills. Use the native extension with the CLI. Leave MCP unchanged. Verify
 the installation and tell me how to reload Pi. Keep my existing boards,
 model choices, credentials and any customized files.
 ```
@@ -23,12 +25,12 @@ model choices, credentials and any customized files.
 With Pi 1.10+, Git, mise, Node 24, Rust stable and a native linker installed, the corresponding commands are
 
 ```sh
-git clone --depth 1 --branch v0.1.2 https://github.com/applicationx/tasker.git
-mise exec -- node tasker/skills/pi/tasker/scripts/setup.mjs --source --mcp
-mise exec -- node tasker/skills/pi/tasker/scripts/setup.mjs --check --mcp
+git clone --depth 1 --branch v0.1.3 https://github.com/applicationx/tasker.git
+mise exec -- node tasker/skills/pi/tasker/scripts/setup.mjs --source
+mise exec -- node tasker/skills/pi/tasker/scripts/setup.mjs --check
 ```
 
-Run these commands from the parent directory. If already in a trusted clone, drop the `tasker/` prefix. Without mise, run `cargo install --locked --path .` from the clone, then `tasker pi install` and `tasker pi install --check`. Put Cargo's bin directory on PATH. The CLI includes the offline web UI and MCP executable. The native extension works without MCP. Omit `--mcp` to skip registering the server.
+Run these commands from the parent directory. If already in a trusted clone, drop the `tasker/` prefix. Without mise, run `cargo install --locked --path .` from the clone, then `tasker pi install` and `tasker pi install --check`. Put Cargo's bin directory on PATH. The CLI includes the offline web UI and MCP executable. The native extension calls the CLI directly. To register the optional MCP server with deferred tools, add `--mcp` to both setup commands.
 
 In Pi, run `/reload` in a trusted project, then `/tasker help`. Start with `/tasker plan <goal>` or `/tasker breakdown <goal>`, then `/tasker run`. Use `/tasker web` to open the [local board](#optional-local-web-ui).
 
@@ -283,7 +285,7 @@ For significant implementation requests in English or Swedish, Pi can plan a del
 | `/tasker plan show`, `/tasker plan approve`, `/tasker plan cancel` | Review the draft, explicitly approve the decision and save the plan, or discard the draft. |
 | `/tasker breakdown <goal>` | Inspect the repository, save a proposed changeset and stop. All new steps stay in the backlog. |
 | `/tasker run` | Open the project tree. Choose a story, a whole changeset or one ready step. Confirm the selection to run it. |
-| `/tasker run ORD-R1` | Start or continue that changeset directly. In the same session, `Kör` also starts a selected plan. |
+| `/tasker run ORD-R1` | Start or continue that changeset directly. In the same session, `proceed` also starts a selected plan. |
 | `/tasker summarize [ID]` | Show local progress, checks, decisions and Git evidence for a changeset, story or linked step. Defaults to the selected plan. |
 | `/tasker implement <goal>` | Plan and implement one deliverable. Store a short brief with constraints and acceptance checks. |
 | `/tasker stories <goal>` | Draft stories and criteria for the backlog, without implementing them. |

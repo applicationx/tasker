@@ -29,16 +29,16 @@ export function lines(frame: Frame, width: number, height: number, theme: Theme)
     for (const story of stories.slice(0, limit)) {
       result.push(fit(theme.fg("dim", `  ${story.id}  `) + line(story.header)));
     }
-    if (stories.length > limit) result.push(theme.fg("dim", fit(`  … ${stories.length - limit} till`)));
+    if (stories.length > limit) result.push(theme.fg("dim", fit(`  … ${stories.length - limit} more`)));
     return result;
   }
 
   const step = current(plan);
-  const title = theme.fg("accent", theme.bold(`● ${plan.id}  ${plan.done}/${plan.total} klara`));
+  const title = theme.fg("accent", theme.bold(`● ${plan.id}  ${plan.done}/${plan.total} done`));
   const open = plan.total - plan.active - plan.done - plan.closed;
-  const counts = [plan.active && `${plan.active} pågår`, open && `${open} ${open === 1 ? "öppen" : "öppna"}`, plan.closed && `${plan.closed} avbrutna`,
-    plan.facts && `${plan.facts} fakta`, plan.decisions.length && `${plan.decisions.length} beslut`].filter(Boolean).join(" · ");
-  const warning = frame.stale ? theme.fg("warning", " Uppdatering misslyckades · ") : "";
+  const counts = [plan.active && `${plan.active} in progress`, open && `${open} open`, plan.closed && `${plan.closed} cancelled`,
+    plan.facts && `${plan.facts} ${plan.facts === 1 ? "fact" : "facts"}`, plan.decisions.length && `${plan.decisions.length} ${plan.decisions.length === 1 ? "decision" : "decisions"}`].filter(Boolean).join(" · ");
+  const warning = frame.stale ? theme.fg("warning", " Refresh failed · ") : "";
   const summary = fit(warning + title + (display === "compact" && step
     ? "  " + line(step.header)
     : "  " + line(plan.title, Math.max(12, Math.floor(width * 0.45))) + (counts ? theme.fg("dim", " · " + counts) : "")));
@@ -60,13 +60,13 @@ export function lines(frame: Frame, width: number, height: number, theme: Theme)
       const usage = frame.input || frame.output ? ` · ↑${tokens(frame.input)} ↓${tokens(frame.output)}` : "";
       row = theme.fg("accent", symbol + label) + (live ? theme.fg("dim", `  (${time(frame.elapsed)}${usage})`) : "");
     } else {
-      const note = item.blocked_by.length ? "väntar på " + item.blocked_by.map(short).join(", ")
+      const note = item.blocked_by.length ? "waiting for " + item.blocked_by.map(short).join(", ")
         : item.state !== plan.workflow.initial_state ? line(state?.label || item.state) : "";
       row = "□ " + label + (note ? theme.fg("dim", " › " + note) : "");
     }
     result.push(fit("  " + row));
   }
-  if (plan.total > limit) result.push(fit(theme.fg("dim", `  … ${plan.total - limit} fler · /tasker show`)));
+  if (plan.total > limit) result.push(fit(theme.fg("dim", `  … ${plan.total - limit} more · /tasker show`)));
   return result;
 }
 
@@ -89,7 +89,7 @@ export function widget(ctx: ExtensionContext, get: () => Frame) {
 
 export async function chooseRun(ctx: ExtensionContext, tree: RunTree, prefix: string): Promise<RunChoice | undefined> {
   if (!tree.roots.length) {
-    ctx.ui.notify("Inget öppet arbete. Se /tasker history eller skapa en plan med /tasker plan <mål>.", "info");
+    ctx.ui.notify("No open work. See /tasker history or create a plan with /tasker plan <goal>.", "info");
     return;
   }
   if (!process.stdout.isTTY) {
@@ -97,7 +97,7 @@ export async function chooseRun(ctx: ExtensionContext, tree: RunTree, prefix: st
     for (;;) {
       const rows = tree.rows;
       const labels = rows.map(r => "  ".repeat(r.depth) + (r.branch ? r.expanded ? "▾ " : "▸ " : "  ") + r.title + " · " + r.label);
-      const picked = await ctx.ui.select("Tasker · " + prefix + " · Välj arbete", labels);
+      const picked = await ctx.ui.select("Tasker · " + prefix + " · Choose work", labels);
       if (picked === undefined) return;
       tree.index = labels.indexOf(picked);
       const choice = tree.selected?.action;
@@ -148,16 +148,16 @@ export async function chooseRun(ctx: ExtensionContext, tree: RunTree, prefix: st
           const gap = " ".repeat(Math.max(1, inner - visibleWidth(title) - visibleWidth(label)));
           return frame((active ? theme.fg("accent", theme.bold(title)) : title) + gap + theme.fg(r.style || "dim", label));
         });
-        const tip = row.action ? actionLabel(row.action) : row.branch ? "Visa steg" : "Kan inte startas";
-        const detail = tree.message || (tree.busy ? "Läser steg…" : row.note || row.title);
-        const prompt = tree.pending ? theme.fg("warning", "Enter igen · " + actionLabel(tree.pending) + "   Esc · avbryt")
+        const tip = row.action ? actionLabel(row.action) : row.branch ? "Show steps" : "Cannot start";
+        const detail = tree.message || (tree.busy ? "Loading steps…" : row.note || row.title);
+        const prompt = tree.pending ? theme.fg("warning", "Enter again · " + actionLabel(tree.pending) + "   Esc · cancel")
           : theme.fg("accent", "Enter · " + tip);
         return [
           border("╭", "╮"),
-          frame(theme.bold("Tasker · " + prefix + "   ") + dim("Öppet arbete   " + (tree.index + 1) + "/" + rows.length)),
+          frame(theme.bold("Tasker · " + prefix + "   ") + dim("Open work   " + (tree.index + 1) + "/" + rows.length)),
           frame(""), ...body, border("├", "┤"),
           ...wrapTextWithAnsi(detail, inner).slice(0, 2).map(t => frame(dim(t))),
-          frame(prompt), frame(dim("↑↓ välj    → öppna    ← tillbaka    Esc avbryt")), border("╰", "╯"),
+          frame(prompt), frame(dim("↑↓ select    → expand    ← back    Esc cancel")), border("╰", "╯"),
         ].map(t => truncateToWidth(t, width, ""));
       },
     };

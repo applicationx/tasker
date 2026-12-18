@@ -177,7 +177,7 @@ export default function tasker(pi: ExtensionAPI) {
     try {
       s.story = undefined;
       let memory = "";
-      if (forced?.story && !await s.board.open()) throw new Error("Hittade inte projektet för denna story.");
+      if (forced?.story && !await s.board.open()) throw new Error("Could not find the project for this story.");
       if (selected && s.mode === "plan") {
         const open = (await s.board.history(selected)).find(p => !finished(p));
         if (open) {
@@ -188,12 +188,12 @@ export default function tasker(pi: ExtensionAPI) {
       }
       if (s.mode === "continue" && s.plan) {
         await s.refresh(ctx);
-        if (s.only && s.plan.items.find(t => t.id === s.only)?.revision !== revision) throw new Error("Steget har ändrats. Välj igen.");
+        if (s.only && s.plan.items.find(t => t.id === s.only)?.revision !== revision) throw new Error("The step changed. Choose again.");
         if (run && !s.plan.active && !finished(s.plan)) {
           s.select(ctx, await s.board.start(s.plan, s.only));
           s.restored = true;
         }
-        if (run && (!current(s.plan) || (s.only && current(s.plan)?.id !== s.only))) throw new Error("Steget är inte längre valbart.");
+        if (run && (!current(s.plan) || (s.only && current(s.plan)?.id !== s.only))) throw new Error("This step is no longer available.");
         s.story = s.plan.stories.length ? await s.board.story(s.plan.stories[0]) : undefined;
         s.hasHandoff = true;
         memory = s.restored ? handoff(s.plan, s.story, s.focus) :
@@ -211,7 +211,7 @@ export default function tasker(pi: ExtensionAPI) {
       s.memory = memory;
       const check = s.mode === "plan" && (s.story || /spring boot|oauth|openid|\b(?:react|next[.]?js|angular|vue|svelte|vite|rust|jdk|typescript)\b|upgrade|uppgradera/i.test(event.prompt));
       const web = pi.getActiveTools().includes("web_read") && pi.getActiveTools().includes("web_search");
-      return { systemPrompt: [event.systemPrompt, instructions(s.mode, forced?.story, profile(planner.modelId ?? ctx.model?.id), s.only),
+      return { systemPrompt: [event.systemPrompt, "Use the user’s language in chat. Write Tasker records, documentation and UI labels in English unless explicitly requested otherwise.", instructions(s.mode, forced?.story, profile(planner.modelId ?? ctx.model?.id), s.only),
         s.mode === "breakdown" ? delegation("breakdown", planner.forQwen) : "",
         check ? research(versions(ctx.cwd), web) : "",
         s.plan && /\b(?:commit|checka in)\b/i.test(event.prompt) ? "Only if the user requests a Git commit, include the applicable Tasker ID in a Tasker: trailer." : ""].filter(Boolean).join("\n") };
@@ -308,10 +308,10 @@ export default function tasker(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("tasker", {
-    description: "Planera, bryt ner och följ arbetet · /tasker help",
+    description: "Plan, break down and track work · /tasker help",
     getArgumentCompletions: prefix => completions(prefix, session?.dialog),
     async handler(args, ctx) {
-      if (!session || !permitted(ctx)) return ctx.ui.notify("Tasker kräver ett betrott Pi-projekt med verktyg aktiverade.", "warning");
+      if (!session || !permitted(ctx)) return ctx.ui.notify("Tasker requires a trusted Pi project with tools enabled.", "warning");
       try { await command(session, ctx, args); } catch (e) { report(ctx, e); }
     },
   });

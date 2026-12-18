@@ -61,7 +61,7 @@ export class Session {
   }
 
   async pick(ctx: ExtensionContext) {
-    if (!ctx.hasUI) throw new Error("Ange ett changeset-ID med /tasker run <id>.");
+    if (!ctx.hasUI) throw new Error("Specify a changeset ID with /tasker run <id>.");
     return chooseRun(ctx, await RunTree.load(this.board, this.plan?.id), this.board.prefix);
   }
 
@@ -94,12 +94,12 @@ export class Session {
     this.enabled = pin.enabled;
     if (pin.dialog && this.enabled) {
       if (pin.path && (!await this.board.open() || this.board.prefix !== pin.project || this.board.path !== pin.path)) {
-        throw new Error("Planen hör till ett annat Tasker-projekt. Kontrollera vald arbetsmapp.");
+        throw new Error("This plan belongs to a different Tasker project. Check your working directory.");
       }
       this.dialog = { ...pin.dialog, publishing: false };
       if (this.dialog.override && this.planner.choose(ctx, "plan") !== this.dialog.override) {
         this.dialog.override = undefined;
-        if (ctx.hasUI) ctx.ui.notify("Modellval ändrat. Fortsätt med den valda Pi-modellen eller starta en ny plan.", "info");
+        if (ctx.hasUI) ctx.ui.notify("Model selection changed. Continue with the selected Pi model or start a new plan.", "info");
       }
       this.draw(ctx);
       return;
@@ -114,11 +114,11 @@ export class Session {
     if (this.disposed) return;
     if (this.dialog && ctx.hasUI) {
       const d = this.dialog;
-      const label = d.draft ? (d.draft.kind === "stories" ? "user stories" : "steg") : "";
-      const title = d.draft ? "Utkast · " + d.draft.outcomes.length + " " + label : "Utforskar";
+      const label = d.draft ? (d.draft.kind === "stories" ? "user stories" : "steps") : "";
+      const title = d.draft ? "Draft · " + d.draft.outcomes.length + " " + label : "Exploring";
       ctx.ui.setWidget("tasker", [
-        "◌ Planläge · " + (d.override ? d.override + " · " : "") + title + " · " + line(d.draft?.title || d.goal || "Inga kodändringar", 92),
-        d.draft ? "  /tasker plan show · /tasker plan approve · /tasker plan cancel" : "  Svara i chatten · /tasker plan cancel",
+        "◌ Planning · " + (d.override ? d.override + " · " : "") + title + " · " + line(d.draft?.title || d.goal || "No code changes", 92),
+        d.draft ? "  /tasker plan show · /tasker plan approve · /tasker plan cancel" : "  Reply in chat · /tasker plan cancel",
       ], { placement: "aboveEditor" });
       return;
     }

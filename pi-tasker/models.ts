@@ -13,7 +13,7 @@ const levels: Level[] = ["off", "minimal", "low", "medium", "high", "xhigh", "ma
 const provider = "tasker";
 type SupportedLevels = (model: Route["model"]) => readonly Level[];
 const marker = "tasker.return-model";
-const usage = "/tasker model plan|breakdown|both|code provider/id|current [high]  ·  /tasker model [roll] reset";
+const usage = "/tasker model plan|breakdown|both|code provider/id|current [high]  ·  /tasker model [role] reset";
 
 function parse(value: string) {
   const match = /^(?:([a-z0-9._-]+)\/([a-z0-9._:/+-]+)|current):([a-z]+)$/i.exec(value);
@@ -25,14 +25,14 @@ function resolve(ctx: ExtensionContext, value: string, supported: SupportedLevel
   const choice = parse(value);
   const model = choice.provider ? ctx.modelRegistry.find(choice.provider, choice.id) : ctx.model;
   if (!model || model.api === "pi-virtual" || !ctx.modelRegistry.hasConfiguredAuth(model)) {
-    throw new Error("Modellen saknas eller kräver inloggning. Kontrollera /model och /login eller använd --current.");
+    throw new Error("Model unavailable or sign-in required. Check /model and /login or use --current.");
   }
   if (model.provider === "openai-codex" && !ctx.modelRegistry.isUsingOAuth(model)) {
-    throw new Error("För abonnemanget krävs /login openai-codex. Ingen automatisk övergång till API-debitering.");
+    throw new Error("Sign in with /login openai-codex to use your subscription. Tasker will never switch to API billing automatically.");
   }
   const allowed = supported(model);
   if (!allowed.includes(choice.thinkingLevel)) {
-    throw new Error("Välj en tänknivå som modellen stöder · " + allowed.join(", "));
+    throw new Error("Choose a supported thinking level · " + allowed.join(", "));
   }
   return { model, thinkingLevel: choice.thinkingLevel };
 }
@@ -82,7 +82,7 @@ export class Planner {
       return value;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
-      throw new Error("Kontrollera tasker-models.json i Pi-profilen eller använd /tasker model reset.");
+      throw new Error("Check tasker-models.json in your Pi profile or use /tasker model reset.");
     }
   }
 
@@ -93,7 +93,7 @@ export class Planner {
   }
 
   configure(ctx: ExtensionContext, args: string) {
-    if (!ctx.isIdle()) throw new Error("Vänta tills Pi är klar.");
+    if (!ctx.isIdle()) throw new Error("Wait for Pi to finish.");
     const [kind, name, level, extra] = args.trim().split(/\s+/);
     const cfg = kind === "reset" ? {} as Settings : this.read();
     if (kind && kind !== "show") {
@@ -111,12 +111,12 @@ export class Planner {
       writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", { flag: "wx", mode: 0o600 });
       renameSync(tmp, this.file);
     } else if (name) throw new Error(usage);
-    const current = ctx.model ? ctx.model.provider + "/" + ctx.model.id : "vald Pi-modell";
+    const current = ctx.model ? ctx.model.provider + "/" + ctx.model.id : "current Pi model";
     const label = (setting?: string) => setting?.replace(/^current:/, current + ":") ||
       current + ":" + this.pi.getThinkingLevel() + " (Pi)";
-    ctx.ui.notify(["Planering · " + label(cfg.plan), "Nedbrytning · " + label(cfg.breakdown),
-      "Kodning · " + label(cfg.code), usage,
-      "both ändrar bara plan och breakdown. --current använder Pi:s val för ett kommando."].join("\n"), "info");
+    ctx.ui.notify(["Planning · " + label(cfg.plan), "Breakdown · " + label(cfg.breakdown),
+      "Coding · " + label(cfg.code), usage,
+      "both sets plan and breakdown. --current uses Pi's selection for one command."].join("\n"), "info");
   }
 
   get running() { return !!this.active; }
@@ -136,10 +136,10 @@ export class Planner {
   // model. Use distinct IDs so the history filter never strips coding tools.
   async start(ctx: ExtensionContext, value: string, since: number, id: Job = "planning") {
     const previous = ctx.model;
-    if (!previous || this.active || previous.provider === provider) throw new Error("Välj kodmodell med /model först.");
+    if (!previous || this.active || previous.provider === provider) throw new Error("Choose a coding model with /model first.");
     const target = resolve(ctx, value, this.supported);
     if (id === "planning") this.prepare(ctx, true);
-    if (ctx.modelRegistry.find(provider, id)) throw new Error("Modellnamnet tasker/" + id + " används redan.");
+    if (ctx.modelRegistry.find(provider, id)) throw new Error("The model name tasker/" + id + " is already in use.");
     const base = { model: previous, thinkingLevel: this.pi.getThinkingLevel() };
     const separate = previous.provider !== target.model.provider || previous.id !== target.model.id;
     const state = { previous: base, target, id, since: id === "planning" || separate ? since : undefined };
@@ -149,15 +149,15 @@ export class Planner {
         provider, id, name: "Tasker · " + target.model.id, thinkingLevels: levels,
         contextWindow: target.model.contextWindow, maxTokens: target.model.maxTokens,
         route: request => {
-          if (this.active !== state) throw new Error("Modellbytet är avslutat.");
+          if (this.active !== state) throw new Error("The model switch has ended.");
           if (request.reason === "direct") return base;
           return target;
         },
       });
       const router = ctx.modelRegistry.find(provider, id);
-      if (router?.api !== "pi-virtual") throw new Error("Pi saknar stöd för tillfällig modellstyrning.");
+      if (router?.api !== "pi-virtual") throw new Error("Pi does not support temporary model routing.");
       this.pi.appendEntry(marker, { provider: previous.provider, id: previous.id, level: base.thinkingLevel });
-      if (!await this.pi.setModel(router)) throw new Error("Pi kunde inte byta modell.");
+      if (!await this.pi.setModel(router)) throw new Error("Pi could not switch models.");
       this.pi.setThinkingLevel(target.thinkingLevel);
       if (ctx.hasUI) ctx.ui.notify("Tasker · " + value + " → " + previous.id, "info");
     } catch (e) {
@@ -217,7 +217,7 @@ export class Planner {
     this.active = undefined;
     try {
       if (ctx.model?.provider === provider && ctx.model.id === state.id) {
-        if (!await this.pi.setModel(state.previous.model)) throw new Error("Välj kodmodell med /model innan du fortsätter.");
+        if (!await this.pi.setModel(state.previous.model)) throw new Error("Choose a coding model with /model before continuing.");
         this.pi.setThinkingLevel(state.previous.thinkingLevel);
       }
     } finally {
@@ -235,7 +235,7 @@ export class Planner {
     const source = branch.findLast(e => e.type === "custom" && e.customType === marker);
     const saved = source?.type === "custom" ? source.data as { provider: string; id: string; level: Level } : undefined;
     const original = saved && ctx.modelRegistry.find(saved.provider, saved.id);
-    if (!original || !saved || !await this.pi.setModel(original)) throw new Error("Välj kodmodell med /model innan du fortsätter.");
+    if (!original || !saved || !await this.pi.setModel(original)) throw new Error("Choose a coding model with /model before continuing.");
     this.pi.setThinkingLevel(saved.level);
   }
 }

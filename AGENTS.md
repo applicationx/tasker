@@ -2,6 +2,10 @@
 
 Guidance for coding agents changing Tasker itself.
 
+## Language
+
+Write documentation, user interface text, command help, generated project records and reports in English. Translate descriptive requests into natural English labels even when the conversation is in another language. Preserve literal identifiers, user data and multilingual input fixtures. Match the user's preferred language in chat.
+
 ## Product invariants
 
 - Tasker is a synchronous, local-first filesystem primitive. Normal CLI commands remain one-shot, offline, and require no prerequisite process. The sole exception is the explicitly invoked `tasker ui` feature, which may run one transient child process per projects root, bind only to numeric loopback on an OS-assigned port, and serve embedded UI/API assets. It must never auto-start, register as an OS service, bind non-loopback, make outbound network requests, maintain authoritative persistent state or indexes, or become required by CLI workflows. The explicitly invoked `tasker mcp` is a second exception: a synchronous stdio Model Context Protocol server launched by its client, which opens no socket, makes no network request, keeps no state of its own, never consumes stdin as command input, runs every tool through the normal CLI code path, and exits when stdin closes. No other daemon, service, database, async runtime, networking, telemetry, authentication, or authorization may be added.

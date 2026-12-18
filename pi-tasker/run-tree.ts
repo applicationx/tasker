@@ -22,12 +22,12 @@ function children(plan: Plan, key: string): Row[] {
     const state = plan.workflow.states[step.state];
     const canRun = available(plan, step.id);
     const active = step.state === plan.workflow.claim_state;
-    const label = state?.terminal ? state.dependency_satisfied ? "✓ klar" : "avslutad"
-      : step.blocked_by.length ? "väntar" : active ? "pågår" : canRun ? "redo" : "ej valbar";
-    const why = step.blocked_by.length ? "Väntar på " + step.blocked_by.join(", ")
-      : !canRun && !state?.terminal && pinned ? "Slutför " + pinned.id + " först"
-      : step.assignee ? "Tilldelad " + line(step.assignee, 40)
-      : !canRun && !state?.terminal ? "Kontrollera status och pågående arbete" : "";
+    const label = state?.terminal ? state.dependency_satisfied ? "✓ done" : "closed"
+      : step.blocked_by.length ? "blocked" : active ? "in progress" : canRun ? "ready" : "unavailable";
+    const why = step.blocked_by.length ? "Waiting for " + step.blocked_by.join(", ")
+      : !canRun && !state?.terminal && pinned ? "Finish " + pinned.id + " first"
+      : step.assignee ? "Assigned to " + line(step.assignee, 40)
+      : !canRun && !state?.terminal ? "Check status and work in progress" : "";
     return {
       key: key + "/" + step.id, depth: 2, title: step.id + "  " + line(step.header), label,
       style: state?.terminal ? state.dependency_satisfied ? "success" : "dim" : active ? "accent" : !canRun ? "warning" : undefined,
@@ -62,18 +62,18 @@ export class RunTree {
       const prior = groups.get(id) || [];
       const open = prior.filter(p => !finished(p));
       if (!open.length && (!story || prior.length || workflow.states[story.state]?.terminal)) return;
-      const title = story ? story.id + "  " + line(story.header) : "Fristående changesets";
+      const title = story ? story.id + "  " + line(story.header) : "Standalone changesets";
       this.roots.push({
         key: id, depth: 0, title, branch: !!open.length,
-        label: open.length ? open.length + (open.length === 1 ? " öppet" : " öppna") : "oplanerad",
+        label: open.length ? open.length + " open" : "unplanned",
         note: story ? line(story.acceptance_criteria.find(c => !c.completed)?.text || story.description || "", 200)
-          : "Arbete som inte hör till en story",
+          : "Work without a parent story",
         action: open.length ? undefined : { story: id },
       });
       this.branches.set(id, open.map(p => ({
         key: id + "/" + p.id, depth: 1, title: p.id + "  " + line(p.title),
         label: (p.active ? "● " : "") + p.done + "/" + p.total, style: p.active ? "accent" : undefined,
-        note: "Öppna för att se stegen", branch: true,
+        note: "Open to view steps", branch: true,
       })));
     };
     group("");
@@ -120,8 +120,8 @@ export class RunTree {
         const plan = await this.board.show(row.key.split("/")[1]);
         const next = available(plan);
         this.branches.set(row.key, children(plan, row.key));
-        row.note = next ? "Nästa steg · " + next.id + "  " + line(next.header) :
-          finished(plan) ? "Avslutat" : "Inget valbart steg. Kontrollera beroenden och ansvarig.";
+        row.note = next ? "Next step · " + next.id + "  " + line(next.header) :
+          finished(plan) ? "Closed" : "No available steps. Check dependencies and assignee.";
         row.action = next ? { plan: plan.id } : undefined;
       } catch (e) {
         this.message = line(e instanceof Error ? e.message : String(e), 180);
@@ -151,12 +151,12 @@ export class RunTree {
       if (row.branch && !row.expanded) await this.expand();
       else if (row.action) this.pending = row.action;
       else if (!row.depth && row.expanded) this.open.delete(row.key);
-      else this.message = row.note || "Det här steget kan inte startas.";
+      else this.message = row.note || "This step cannot be started.";
     }
   }
 }
 
 export function actionLabel(choice: RunChoice) {
-  if ("story" in choice) return "Planera och starta story " + choice.story;
-  return choice.step ? "Kör bara steg " + choice.step : "Kör hela " + choice.plan;
+  if ("story" in choice) return "Plan and start story " + choice.story;
+  return choice.step ? "Run only step " + choice.step : "Run all of " + choice.plan;
 }

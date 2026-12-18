@@ -35,7 +35,7 @@ export function proposal(input: Proposal, detailed = false): Proposal {
 
 export function discussionRule(first: boolean) {
   return [
-    "Read-only scoping conversation. Inspect the repository before asking. State what is known. Ask one high-impact question at a time with a grounded recommendation, trade-offs and room for a different answer. Then stop.",
+    "Read-only scoping conversation. Use the user’s language for chat. Write all Tasker records, documentation and UI labels in English unless explicitly requested otherwise. Inspect the repository before asking. State what is known. Ask one high-impact question at a time with a grounded recommendation, trade-offs and room for a different answer. Then stop.",
     "Ask only what code and reliable sources cannot decide. Cover the user outcome, boundaries, consequential decisions and observable acceptance. Never infer consent. No secrets.",
     first ? "Start with the most consequential open choice or confirm your interpretation. No implementation or backlog yet." :
       "When aligned call tasker_scope once to preview. Use steps for one deliverable or stories for independent user outcomes. No technical subtasks for future stories. Tell the user how to approve. Stop.",
@@ -48,27 +48,27 @@ export function discussionMemory(d: Discussion) {
 }
 
 export function review(d: Discussion) {
-  if (!d.draft) return "Planläge · Frågor återstår. Inget har sparats i Tasker.";
+  if (!d.draft) return "Planning · Questions remain. Nothing saved in Tasker yet.";
   const p = d.draft;
   return [
-    "Utkast · " + p.title, "Ingår · " + p.scope, "Utanför · " + p.outside,
-    "Beslut · " + p.decision, "Skäl · " + p.reason,
-    ...(d.versions.length ? ["Versioner · " + d.versions.join(" · ")] : []),
-    d.sources.length ? "Lästa källor · " + d.sources.join(" · ") : "Inga verifierade webbkällor i denna dialog.",
-    p.kind === "stories" ? "User stories · detaljplaneras när de startas" : "Ett changeset med väntande steg",
-    ...p.outcomes.map((o, i) => (i + 1) + ". " + o.title + (o.guide ? "\n   " + o.guide : "") + "\n   Kontroll · " + o.check),
-    "Skriv en ändring, använd /tasker plan approve för att spara och godkänna beslutet eller /tasker plan cancel för att avbryta. Ingen kod startas.",
+    "Draft · " + p.title, "In scope · " + p.scope, "Out of scope · " + p.outside,
+    "Decision · " + p.decision, "Rationale · " + p.reason,
+    ...(d.versions.length ? ["Versions · " + d.versions.join(" · ")] : []),
+    d.sources.length ? "Sources reviewed · " + d.sources.join(" · ") : "No verified web sources in this discussion.",
+    p.kind === "stories" ? "User stories · steps will be planned when each story starts" : "One changeset with pending steps",
+    ...p.outcomes.map((o, i) => (i + 1) + ". " + o.title + (o.guide ? "\n   " + o.guide : "") + "\n   Check · " + o.check),
+    "Request changes, save and approve with /tasker plan approve or cancel with /tasker plan cancel. Coding starts separately.",
   ].join("\n");
 }
 
 export function brief(p: Proposal) {
-  return p.scope + " · Utanför " + p.outside + " · Beslut " + p.decision;
+  return p.scope + " · Out of scope " + p.outside + " · Decision " + p.decision;
 }
 
 export function decisionBody(p: Proposal, d: Discussion) {
   return [
     "# Context", p.title + "\n" + p.scope,
-    "# Options considered", "Utanför denna leverans · " + p.outside,
+    "# Options considered", "Out of scope for this release · " + p.outside,
     "# Decision", p.decision, "# Rationale", p.reason,
     "# Consequences", p.outcomes.map(o => "- " + o.title + " — " + o.check).join("\n"),
     ...d.versions, ...d.sources,
@@ -76,17 +76,17 @@ export function decisionBody(p: Proposal, d: Discussion) {
 }
 
 export async function planmode(s: Session, ctx: ExtensionCommandContext, args: string) {
-  if (!s.enabled) throw new Error("Aktivera Tasker med /tasker on.");
-  if (!ctx.isIdle()) throw new Error("Vänta tills Pi har svarat.");
+  if (!s.enabled) throw new Error("Enable Tasker with /tasker on.");
+  if (!ctx.isIdle()) throw new Error("Wait for Pi to respond.");
   const text = args.trim();
   const d = s.dialog;
   if (!d) {
     if (!text || /^(?:show|cancel|approve)(?:\s|$)/i.test(text)) {
-      return ctx.ui.notify("Starta med /tasker plan <mål>. Pi undersöker och frågar före planering.", "info");
+      return ctx.ui.notify("Start with /tasker plan <goal>. Pi will investigate and ask questions before planning.", "info");
     }
     const once = /^--current(?:\s|$)/.test(text);
     const prompt = once ? text.slice(9).trim() : text;
-    if (!prompt) throw new Error("/tasker plan [--current] <mål>");
+    if (!prompt) throw new Error("/tasker plan [--current] <goal>");
     const override = once ? undefined : s.planner?.choose(ctx, "plan");
     const goal = excerpt(prompt);
     s.dialog = { goal, override, since: Date.now(), rounds: 0, inspected: false, answers: [], sources: [], versions: versions(ctx.cwd), previous: s.plan?.id };
@@ -97,7 +97,7 @@ export async function planmode(s: Session, ctx: ExtensionCommandContext, args: s
     s.pi.sendUserMessage(prompt);
     return;
   }
-  if (d.publishing) throw new Error("Sparar förslaget.");
+  if (d.publishing) throw new Error("Saving the proposal.");
   if (!text || text === "show") return ctx.ui.notify(review(d), "info");
   if (text === "cancel") {
     s.dialog = undefined;
@@ -107,13 +107,13 @@ export async function planmode(s: Session, ctx: ExtensionCommandContext, args: s
       s.select(ctx, await s.board.show(d.previous));
       s.restored = true;
     }
-    return ctx.ui.notify(d.decisionId ? "Dialog avslutad. Kontrollera delvis sparat beslut " + d.decisionId : "Planläge avslutat.", "info");
+    return ctx.ui.notify(d.decisionId ? "Discussion ended. Review the partially saved decision " + d.decisionId : "Planning ended.", "info");
   }
-  if (text !== "approve") throw new Error("Svara direkt i chatten eller använd /tasker plan show, approve eller cancel.");
-  if (!d.draft || !d.inspected || !d.rounds) throw new Error("Inget aktuellt utkast. Svara på frågorna först.");
+  if (text !== "approve") throw new Error("Reply in chat or use /tasker plan show, approve or cancel.");
+  if (!d.draft || !d.inspected || !d.rounds) throw new Error("No current draft. Answer the questions first.");
   const p = proposal(d.draft);
   if (JSON.stringify(versions(ctx.cwd)) !== JSON.stringify(d.versions)) {
-    throw new Error("Projektets versioner har ändrats. Be Pi kontrollera dem igen innan du godkänner.");
+    throw new Error("Project versions changed. Ask Pi to check them again before approval.");
   }
   d.publishing = true;
   try {
@@ -135,16 +135,16 @@ export async function planmode(s: Session, ctx: ExtensionCommandContext, args: s
     } else {
       const plan = await s.board.plan(p.title, p.outcomes.map(o => o.title), [], undefined, undefined, scope, chosen.id,
         p.outcomes.map(o => o.check), p.outcomes.flatMap(o => o.guide ? [o.guide] : []));
-      if (finished(plan)) throw new Error("Den här planen är redan avslutad.");
+      if (finished(plan)) throw new Error("This plan is already closed.");
       if (chosen.status === "proposed") await s.board.accept(chosen);
       const refreshed = await s.board.show(plan.id);
       s.dialog = undefined;
       s.select(ctx, refreshed, true, "");
       s.restored = true;
-      ctx.ui.notify(chosen.id + " · " + plan.id + " · Starta med /tasker run eller Kör.", "info");
+      ctx.ui.notify(chosen.id + " · " + plan.id + " · Start with /tasker run or say “proceed”.", "info");
     }
   } catch (e) {
-    if (d.decisionId) throw new Error(d.decisionId + " kan vara delvis länkat. " + (e instanceof Error ? e.message : String(e)));
+    if (d.decisionId) throw new Error(d.decisionId + " may be only partially linked. " + (e instanceof Error ? e.message : String(e)));
     throw e;
   } finally { d.publishing = false; }
 }
